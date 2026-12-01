@@ -24,7 +24,7 @@ import {
   ChevronsLeft,
   ChevronsRight
 } from 'lucide-react';
-import { fetchDashboardData, fetchConsolidadoOnDemand, fetchConsolidadoBySearch, isBajaCapacitacion, isBajaDia1 } from '../lib/dataService';
+import { fetchDashboardData, fetchConsolidadoOnDemand, fetchConsolidadoBySearch, isBajaCapacitacion, isBajaDia1, parseFechaAsistencia } from '../lib/dataService';
 import { isBajaDia1Motivo } from '../lib/bajaDia1Rules';
 import { isCampanaProyectada, normalize2026Period } from '../lib/dashboardAnalytics';
 import { exportToExcel } from '../lib/exportExcel';
