@@ -479,6 +479,48 @@ export const resolveActivosActuales = (d) => {
   return Math.max(ojt, enProceso);
 };
 
+// Lectura directa de BD para la pestaña Matriz (auditoría sin reglas de exclusión por área/origen)
+const getMatrizRq = (d) => {
+  if (!d) return 0;
+  if (d.raw_rq_solicitado !== undefined && d.raw_rq_solicitado !== null) {
+    return Math.max(0, Number(d.raw_rq_solicitado) || 0);
+  }
+  const raw = d.rq_solicitado ?? d.rq_ftes_solicitado ?? d.requerimiento ?? 0;
+  return Math.max(0, Number(raw) || 0);
+};
+
+const getMatrizNomina = (d) => {
+  if (!d) return 0;
+  if (d.raw_total_nomina !== undefined && d.raw_total_nomina !== null) {
+    return Math.max(0, Number(d.raw_total_nomina) || 0);
+  }
+  return Math.max(0, Number(d.total_nomina) || 0);
+};
+
+const getMatrizDia1 = (d) => {
+  if (!d) return 0;
+  if (d.raw_asistio_dia1 !== undefined && d.raw_asistio_dia1 !== null) {
+    return Math.max(0, Number(d.raw_asistio_dia1) || 0);
+  }
+  return Math.max(0, Number(d.asistio_dia1) || 0);
+};
+
+const getMatrizActivosOjt = (d) => {
+  if (!d) return 0;
+  if (d.raw_activos_ojt !== undefined && d.raw_activos_ojt !== null) {
+    return Math.max(0, Number(d.raw_activos_ojt) || 0);
+  }
+  return Math.max(0, Number(d.activos_ojt) || 0);
+};
+
+const getMatrizActivosActuales = (d) => {
+  if (!d) return 0;
+  if (d.raw_activos_actuales !== undefined && d.raw_activos_actuales !== null) {
+    return Math.max(0, Number(d.raw_activos_actuales) || 0);
+  }
+  return resolveActivosActuales(d);
+};
+
 export default function ResumenCapacitacion({
   grupos = [],
   campanasMetas = [],
@@ -509,23 +551,33 @@ export default function ResumenCapacitacion({
 
   // Abre el modal de activos al último corte cargando detalle de asesores bajo demanda
   const handleOpenActivosModal = useCallback(async (cohorte) => {
-    const actCount = resolveActivosActuales(cohorte);
+    const actCount = activeTab === 'MATRIZ_TABLA'
+      ? getMatrizActivosActuales(cohorte)
+      : resolveActivosActuales(cohorte);
+    const initialDetalle = activeTab === 'MATRIZ_TABLA'
+      ? (cohorte.raw_asesores_activos_detalle || cohorte.asesores_activos_detalle || [])
+      : (cohorte.asesores_activos_detalle || []);
+
     setSelectedActivosModal({
       ...cohorte,
       activos_actuales: actCount,
-      asesores_activos_detalle: cohorte.asesores_activos_detalle || []
+      asesores_activos_detalle: initialDetalle
     });
 
-    if (cohorte.asesores_activos_detalle && cohorte.asesores_activos_detalle.length > 0) {
+    if (initialDetalle && initialDetalle.length > 0) {
       return;
     }
 
     try {
       const code = cohorte.grupo_codigo || cohorte.codigo;
-      const { data: asisRows } = await supabase
+      let asisQuery = supabase
         .from('consolidado_asistencias')
         .select('*')
         .eq('codigo_grupo', code);
+      if (cohorte.campana) {
+        asisQuery = asisQuery.eq('campana', cohorte.campana);
+      }
+      const { data: asisRows } = await asisQuery;
 
       if (asisRows && asisRows.length > 0) {
         const docsMap = new Map();
@@ -564,7 +616,7 @@ export default function ResumenCapacitacion({
     } catch (e) {
       console.warn('Error loading activos detalle:', e);
     }
-  }, []);
+  }, [activeTab]);
 
   // Helpers de normalización robusta
   const norm = (val) => String(val || '').trim().toUpperCase();
@@ -1709,15 +1761,21 @@ export default function ResumenCapacitacion({
   // Exportar matriz a Excel
   const handleExport = () => {
     if (filteredData.length === 0) return;
+    const isMatrixExport = activeTab === 'MATRIZ_TABLA';
     const exportRows = filteredData.map(d => {
-      const req = getGrupoRq(d);
-      const desertores = Math.max(0, (d.asistio_dia1 || 0) - (d.activos_actuales || 0) - (d.ingresos_iop || 0));
+      const req = isMatrixExport ? getMatrizRq(d) : getGrupoRq(d);
+      const nomVal = isMatrixExport ? getMatrizNomina(d) : d.total_nomina;
+      const d1Val = isMatrixExport ? getMatrizDia1(d) : d.asistio_dia1;
+      const actVal = isMatrixExport ? getMatrizActivosActuales(d) : resolveActivosActuales(d);
+      const ojtVal = isMatrixExport ? getMatrizActivosOjt(d) : d.activos_ojt;
+      const desertores = Math.max(0, (d1Val || 0) - (actVal || 0) - (d.ingresos_iop || 0));
       const iopFtes = d.ingresos_iop_ftes !== undefined ? Number(d.ingresos_iop_ftes) : Number(d.ingresos_iop || 0);
       const pctCumpl = req > 0 ? `${Math.round((iopFtes / req) * 100)}%` : (iopFtes > 0 ? '100%' : '0%');
 
       return {
         'Periodo': d.periodo,
         'Semana': d.semana,
+        'Área / Origen': d.area_traslado || 'S/A',
         'Estado': d.estado || (d.is_cerrado ? 'CERRADO' : 'EN CURSO'),
         'Formador': d.formador || 'Sin Asignar',
         'Último Registro': resolveUltimaFecha(d, lastAsistenciaMap),
@@ -1727,13 +1785,13 @@ export default function ResumenCapacitacion({
         'Grupo (GPE)': d.grupo_codigo,
         'Fecha Inicio OJT': d.fecha_inicio_ojt,
         'RQ Solicitado': req,
-        'Total Nómina': d.total_nomina,
-        'Asistió Día 1 (Efectivo)': d.asistio_dia1,
-        'Activos (Últ. Corte)': resolveActivosActuales(d),
-        'Activos en OJT': d.activos_ojt,
+        'Total Nómina': nomVal,
+        'Asistió Día 1 (Efectivo)': d1Val,
+        'Activos (Últ. Corte)': actVal,
+        'Activos en OJT': ojtVal,
         'Pases I-OP (Personas)': d.ingresos_iop,
         'Pases I-OP (FTEs)': d.ingresos_iop_ftes !== undefined ? d.ingresos_iop_ftes : d.ingresos_iop,
-        'Activos en Tránsito': Math.max(0, d.activos_ojt || 0),
+        'Activos en Tránsito': Math.max(0, ojtVal || 0),
         'Desertores Formación': desertores,
         '% Cumplimiento RQ': pctCumpl
       };
@@ -2538,7 +2596,11 @@ export default function ResumenCapacitacion({
               <tbody key={`matrix_${filters.periodo.join('|')}_${filters.semana.join('|')}_${filters.segmento.join('|')}_${filters.modalidad.join('|')}_${filters.campana.join('|')}_${filters.grupo.join('|')}_${filters.estado.join('|')}_${searchQuery}`} className="divide-y divide-[var(--border-subtle)]">
                 {filteredData.map((d, i) => {
                   const areaNorm = String(d.area_traslado || '').trim().toUpperCase();
-                  const req = getGrupoRq(d);
+                  const req = getMatrizRq(d);
+                  const nominaVal = getMatrizNomina(d);
+                  const dia1Val = getMatrizDia1(d);
+                  const activosVal = getMatrizActivosActuales(d);
+                  const ojtVal = getMatrizActivosOjt(d);
                   const estadoStr = String(d.estado || 'CERRADO').toUpperCase().trim();
                   const isCap = isGrupoCapacitacion(d);
 
@@ -2603,28 +2665,28 @@ export default function ResumenCapacitacion({
                         })()}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono text-[var(--text-secondary)]">{req}</td>
-                      <td className="py-2.5 px-2 text-right font-mono text-sky-400 font-bold" title={isCap && !d.total_nomina ? "Excluido de Nómina Reclutada" : undefined}>
-                        {(d.total_nomina !== undefined && d.total_nomina > 0) ? d.total_nomina : (isCap ? '—' : (d.total_nomina || 0))}
+                      <td className="py-2.5 px-2 text-right font-mono text-sky-400 font-bold">
+                        {nominaVal}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-indigo-400 font-bold" title={isCap && !d.asistio_dia1 ? "Excluido de Base Día 1" : undefined}>
-                        {(d.asistio_dia1 !== undefined && d.asistio_dia1 > 0) ? d.asistio_dia1 : (isCap ? '—' : (d.asistio_dia1 || 0))}
+                      <td className="py-2.5 px-2 text-right font-mono text-indigo-400 font-bold">
+                        {dia1Val}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono">
-                        {resolveActivosActuales(d) > 0 ? (
+                        {activosVal > 0 ? (
                           <button
                             type="button"
                             onClick={() => handleOpenActivosModal(d)}
                             className="px-2 py-0.5 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-bold transition-all cursor-pointer hover:scale-105 inline-flex items-center gap-1"
                             title="Ver detalle de asesores activos al último corte sin I-OP"
                           >
-                            <span>{resolveActivosActuales(d)}</span>
+                            <span>{activosVal}</span>
                             <Users className="w-3 h-3 opacity-80" />
                           </button>
                         ) : (
                           <span className="text-[var(--text-muted)] font-semibold">0</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-teal-400 font-bold">{d.activos_ojt}</td>
+                      <td className="py-2.5 px-2 text-right font-mono text-teal-400 font-bold">{ojtVal}</td>
                       <td className="py-2.5 px-2 text-right font-mono text-amber-400 font-black">{d.ingresos_iop}</td>
                       <td className="py-2.5 px-2 text-right font-mono text-emerald-400 font-black">
                         {d.ingresos_iop_ftes !== undefined && d.ingresos_iop_ftes !== null

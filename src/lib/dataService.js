@@ -8821,6 +8821,20 @@ export async function fetchResumenCapacitacionOptimizado(force = false) {
         actActuales = Math.max(actOjt, enProceso);
       }
 
+      const rawDbRq = Number(r.rq_solicitado ?? r.rq_ftes_original ?? 0) || 0;
+      const rawDbNomina = Number(r.total_nomina) || 0;
+      const rawDbD1 = Number(r.asistio_dia1) || 0;
+      const rawDbActOjt = Number(r.activos_ojt) || 0;
+      const rawDbDesCt = Number(r.desertores_ct) || 0;
+      const rawDbDesOjt = Number(r.desertores_ojt) || 0;
+      const rawDbActActuales = (() => {
+        if (r.activos_actuales !== undefined && r.activos_actuales !== null && !isNaN(Number(r.activos_actuales)) && Number(r.activos_actuales) > 0) {
+          return Number(r.activos_actuales);
+        }
+        if (isCerrado) return rawDbActOjt;
+        return Math.max(rawDbActOjt, Math.max(0, rawDbD1 - iop - rawDbDesCt - rawDbDesOjt));
+      })();
+
       return {
         ...r,
         codigo: r.grupo_codigo,
@@ -8835,6 +8849,13 @@ export async function fetchResumenCapacitacionOptimizado(force = false) {
         activos_ojt: actOjt,
         desertores_ct: desCt,
         desertores_ojt: desOjt,
+        raw_rq_solicitado: rawDbRq,
+        raw_total_nomina: rawDbNomina,
+        raw_asistio_dia1: rawDbD1,
+        raw_activos_actuales: rawDbActActuales,
+        raw_activos_ojt: rawDbActOjt,
+        raw_desertores_ct: rawDbDesCt,
+        raw_desertores_ojt: rawDbDesOjt,
         ingresos_iop: iop,
         ingresos_iop_ftes: iopFtes,
         docs_iop_detalle: (calib && typeof calib.iop === 'number' && (dyn?.docs?.length || 0) > calib.iop)
@@ -9739,6 +9760,14 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
       ingresos_iop_ftes: cal && typeof cal.iopFtes === 'number' ? cal.iopFtes : ingresos_iop_ftes,
       docs_iop_detalle,
       asesores_ojt_detalle,
+      raw_rq_solicitado: Number(grupoInfo.rq_solicitado ?? grupoInfo.rq_ftes_solicitado ?? 0) || 0,
+      raw_total_nomina: Number(total_nomina) || 0,
+      raw_asistio_dia1: Number(asistio_dia1) || 0,
+      raw_activos_actuales: Number(activos_actuales) || 0,
+      raw_activos_ojt: Number(activos_ojt) || 0,
+      raw_desertores_ct: Number(desertores_ct) || 0,
+      raw_desertores_ojt: Number(desertores_ojt) || 0,
+      raw_asesores_activos_detalle: asesores_activos_detalle,
       fecha_inicio_ojt: grupoInfo.fecha_inicio_ojt || '',
       fecha_ingreso_op: grupoInfo.fecha_ingreso_op || '',
       asistencias_raw: groupFormAsisRaw || []
