@@ -25,7 +25,7 @@ import {
   Zap
 } from 'lucide-react'
 import { exportToExcel } from '../lib/exportExcel'
-import { insertConsolidado, fetchGruposDia1, getEquipoFormacion, isAsistioStr, parseFechaAsistencia, DB_MODE, fetchDescuentosAprobadosSet, isDescuentoAprobado, levantarBajaPostulante, autocompletarDiasFaltantesGrupo } from '../lib/dataService'
+import { insertConsolidado, fetchGruposDia1, fetchAsistencias, invalidateCache, getEquipoFormacion, isAsistioStr, parseFechaAsistencia, DB_MODE, fetchDescuentosAprobadosSet, isDescuentoAprobado, levantarBajaPostulante, autocompletarDiasFaltantesGrupo } from '../lib/dataService'
 import {
   canAssignBajaDia1,
   sanitizeBajaDia1Motivo,
@@ -484,6 +484,7 @@ export default function AsistenciaForm({
 
   const datePickerRef = useRef(null)
   const userEditsRef = useRef(new Map())
+  const [mutationTick, setMutationTick] = useState(0)
   const [showDatePickerPopup, setShowDatePickerPopup] = useState(false)
   const [pickerMonth, setPickerMonth] = useState(new Date().getMonth())
   const [pickerYear, setPickerYear] = useState(new Date().getFullYear())
@@ -492,6 +493,37 @@ export default function AsistenciaForm({
   useEffect(() => {
     userEditsRef.current.clear()
   }, [selectedGrupo, fecha])
+
+  // Sincronización reactiva cuando se regulariza asistencia desde Control de Asistencia u otro módulo
+  useEffect(() => {
+    let timer = null
+    const handleExternalMutation = (ev) => {
+      const mutDoc = String(ev?.detail?.documento || '').trim()
+      if (mutDoc) {
+        for (const k of Array.from(userEditsRef.current.keys())) {
+          if (k.startsWith(`${mutDoc}|`)) userEditsRef.current.delete(k)
+        }
+      } else {
+        userEditsRef.current.clear()
+      }
+      clearTimeout(timer)
+      timer = setTimeout(async () => {
+        invalidateCache('asistencias')
+        if (DB_MODE === 'supabase') {
+          const fresh = await fetchAsistencias({ since: '2026-10-01' }).catch(() => null)
+          if (Array.isArray(fresh)) setAsistencias(fresh)
+        }
+        setMutationTick(t => t + 1)
+      }, 250)
+    }
+    window.addEventListener('gea-data-mutation', handleExternalMutation)
+    window.addEventListener('gea-global-refresh', handleExternalMutation)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('gea-data-mutation', handleExternalMutation)
+      window.removeEventListener('gea-global-refresh', handleExternalMutation)
+    }
+  }, [])
 
   useEffect(() => {
     if (fecha) {
@@ -970,7 +1002,7 @@ export default function AsistenciaForm({
         isMounted = false;
       };
     }
-  }, [selectedGrupo, selectedCampana, selectedPeriodo, selectedSemana, activeGrupoObj]);
+  }, [selectedGrupo, selectedCampana, selectedPeriodo, selectedSemana, activeGrupoObj, mutationTick]);
 
   const effectivePostulantes = useMemo(() => {
     let list = groupPostulantesDirect.length > 0 ? groupPostulantesDirect : postulantes;
@@ -1429,10 +1461,16 @@ export default function AsistenciaForm({
         inheritedMotivo = pastMotiveFromRecords
       }
 
-      // Baja heredada de C1/C2 conserva su motivo (incl. BAJA DIA 1).
+      // Baja heredada de C1/C2 o regularizada previamente como BAJA DIA 1 conserva su motivo.
       // Solo al MARCAR baja nueva en C3 se exige motivo de formación (sanitize en handleMotiveChange/save).
       const isLockedFromEarlierCorte = Boolean(sameDayEarlierBaja)
-      if (inheritedSigla === 'B' && inheritedMotivo && !isLockedFromEarlierCorte && !pastBajaRecord) {
+      const isExistingSavedBajaD1 = Boolean(
+        existing &&
+        (existing.sigla_asistencia === 'B' || existing.sigla === 'B') &&
+        isBajaDia1Motivo(existing.motivo_baja) &&
+        !hadDia1Attendance
+      )
+      if (inheritedSigla === 'B' && inheritedMotivo && !isLockedFromEarlierCorte && !pastBajaRecord && !isExistingSavedBajaD1) {
         inheritedMotivo = sanitizeBajaDia1Motivo({
           trainingDayIndex,
           row: profileRow,
@@ -1497,6 +1535,7 @@ export default function AsistenciaForm({
         pastBajaDate,
         isFirstRecordGroup,
         isHistoricalBaja,
+        isExistingSavedBajaD1,
         isCorte3,
         corte: selectedCorte,
       }
@@ -1764,7 +1803,7 @@ export default function AsistenciaForm({
       const corte = item.corte ?? selectedCorte
       if (item.isLockedBaja && item.pastMotive) {
         motivo_baja = item.pastMotive
-      } else if (item.sigla === 'B' && !item.isLateInclusion && motivo_baja) {
+      } else if (item.sigla === 'B' && !item.isLateInclusion && motivo_baja && !item.isExistingSavedBajaD1) {
         const before = motivo_baja
         motivo_baja = sanitizeBajaDia1Motivo({
           trainingDayIndex: item.trainingDayIndex,

@@ -2270,6 +2270,44 @@ export default function ConsolidadoPowerBI({ userProfile }) {
               }
             });
 
+            // Si se regularizó a 'B' con un motivo, unificar las demás filas 'B' contiguas de la misma persona y cohorte en memoria
+            if (sigla === 'B') {
+              const finalMot = motivo_baja || 'DESERCIÓN';
+              const touchedIsoSet = new Set(fechas.map(f => parseFechaAsistencia(f) || String(f).trim()));
+              const candidateIndices = [];
+              copy.forEach((r, idx) => {
+                const rDoc = String(r.documento || '').trim();
+                const rGpe = normalizeGpe(r._gpe || r.grupo || r.codigo_grupo || '');
+                const rCamp = normalizeCampana(r._campana || r.campana || '');
+                const matchUser = rDoc === docClean;
+                const matchGpe = !targetGpe || !rGpe || rGpe === normalizeGpe(targetGpe);
+                const matchCamp = !targetCampana || !rCamp || rCamp === normalizeCampana(targetCampana) || targetCampana === 'Todas';
+                if (matchUser && matchGpe && matchCamp) {
+                  candidateIndices.push({
+                    idx,
+                    iso: parseFechaAsistencia(r.fecha_registro_asistencia) || formatCanonicalDate(r.fecha_registro_asistencia) || '',
+                    corte: Number(r.corte) || 1,
+                    sigla: normalizeSigla(r.sigla)
+                  });
+                }
+              });
+              candidateIndices.sort((a, b) => a.iso.localeCompare(b.iso) || a.corte - b.corte);
+              const syncIdxSet = new Set();
+              for (let i = 0; i < candidateIndices.length; i++) {
+                const cur = candidateIndices[i];
+                if (cur.sigla !== 'B' || (!touchedIsoSet.has(cur.iso) && !targetFechasSet.has(formatCanonicalDate(copy[cur.idx].fecha_registro_asistencia)))) continue;
+                for (let b = i - 1; b >= 0 && candidateIndices[b].sigla === 'B'; b--) {
+                  syncIdxSet.add(candidateIndices[b].idx);
+                }
+                for (let f = i + 1; f < candidateIndices.length && candidateIndices[f].sigla === 'B'; f++) {
+                  syncIdxSet.add(candidateIndices[f].idx);
+                }
+              }
+              syncIdxSet.forEach(idx => {
+                copy[idx] = { ...copy[idx], motivo_baja: finalMot, estado: 'CESADO' };
+              });
+            }
+
             return copy;
           });
           // SIN loadData(): Actualización 100% reactiva instantánea en <5ms sin recarga de pantalla

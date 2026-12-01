@@ -3441,6 +3441,155 @@ export async function insertConsolidado(payloads) {
   }
 }
 
+/**
+ * Unifica el motivo_baja en toda la racha continua de bajas ('B') del postulante en su cohorte
+ * y sincroniza el estado oficial en `nominas`, evitando motivos combinados entre Control y Marcación.
+ */
+async function syncBajaStreakAndNominaAfterEdit({
+  documento,
+  grupo_codigo,
+  campana = '',
+  touchedDatesIso = [],
+  isBajaAction = false,
+  motivoBaja = '',
+  hasActiveAction = false,
+}) {
+  if (DB_MODE !== 'supabase') return;
+  const cleanDoc = String(documento || '').trim();
+  const targetGroup = String(grupo_codigo || '').trim();
+  const cleanCampana = String(campana || '').trim();
+  if (!cleanDoc || !targetGroup) return;
+
+  const normText = (v) => String(v || '').trim().toUpperCase();
+  const normCamp = (v) => normText(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const normCorte = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  };
+  const targetCampNorm = normCamp(cleanCampana);
+  const touchedSet = new Set((touchedDatesIso || []).filter(Boolean));
+  const finalMotivo = String(motivoBaja || '').trim() || 'DESERCIÓN';
+
+  try {
+    let q = supabase
+      .from('consolidado_asistencias')
+      .select('id, fecha_registro_asistencia, corte, sigla, motivo_baja, estado, campana')
+      .eq('documento', cleanDoc)
+      .or(`codigo_grupo.eq.${targetGroup},grupo.eq.${targetGroup}`);
+
+    const { data: rawRows, error: qErr } = await q;
+    if (qErr) {
+      console.warn('Aviso consultando racha en syncBajaStreakAndNominaAfterEdit:', qErr);
+      return;
+    }
+
+    const groupRows = (rawRows || []).filter(r => {
+      if (!targetCampNorm || targetCampNorm === 'TODAS' || targetCampNorm === 'SIN CAMPANA') return true;
+      return !r.campana || normCamp(r.campana) === targetCampNorm;
+    });
+
+    const sortedRows = groupRows
+      .map(r => ({
+        ...r,
+        _iso: parseFechaAsistencia(r.fecha_registro_asistencia) || '',
+        _corte: normCorte(r.corte),
+        _sigla: normText(r.sigla),
+      }))
+      .sort((a, b) => {
+        const dCmp = a._iso.localeCompare(b._iso);
+        if (dCmp !== 0) return dCmp;
+        return a._corte - b._corte;
+      });
+
+    // 1. Si se regularizó una BAJA ('B'), propagar el motivo a toda la racha continua de 'B' conectada
+    if (isBajaAction && sortedRows.length > 0 && touchedSet.size > 0) {
+      const idsToSync = new Set();
+      const isoDatesToSync = new Set();
+
+      for (let i = 0; i < sortedRows.length; i++) {
+        if (sortedRows[i]._sigla !== 'B' || !touchedSet.has(sortedRows[i]._iso)) continue;
+
+        // Caminar hacia atrás mientras siga en racha 'B'
+        for (let b = i - 1; b >= 0; b--) {
+          if (sortedRows[b]._sigla !== 'B') break;
+          if (normText(sortedRows[b].motivo_baja) !== normText(finalMotivo)) {
+            idsToSync.add(sortedRows[b].id);
+            if (sortedRows[b]._iso) isoDatesToSync.add(sortedRows[b]._iso);
+          }
+        }
+        // Caminar hacia adelante mientras siga en racha 'B'
+        for (let f = i + 1; f < sortedRows.length; f++) {
+          if (sortedRows[f]._sigla !== 'B') break;
+          if (normText(sortedRows[f].motivo_baja) !== normText(finalMotivo)) {
+            idsToSync.add(sortedRows[f].id);
+            if (sortedRows[f]._iso) isoDatesToSync.add(sortedRows[f]._iso);
+          }
+        }
+      }
+
+      if (idsToSync.size > 0) {
+        const idArr = Array.from(idsToSync);
+        await supabase
+          .from('consolidado_asistencias')
+          .update({
+            motivo_baja: finalMotivo,
+            estado: 'CESADO',
+          })
+          .in('id', idArr);
+
+        if (isoDatesToSync.size > 0) {
+          try {
+            await supabase
+              .from('asistencias_capacitacion')
+              .update({ motivo_baja: finalMotivo })
+              .eq('postulante_documento', cleanDoc)
+              .eq('grupo_codigo', targetGroup)
+              .in('fecha_asistencia', Array.from(isoDatesToSync));
+          } catch {}
+        }
+      }
+    }
+
+    // 2. Sincronizar estado en nominas según el último registro cronológico de la cohorte
+    const cohortScope = { grupo_codigo: targetGroup, campana: cleanCampana };
+    const latestRow = sortedRows.length > 0 ? sortedRows[sortedRows.length - 1] : null;
+    const isLatestBaja = Boolean(latestRow && latestRow._sigla === 'B');
+
+    if (isLatestBaja) {
+      const latestMot = isBajaAction ? finalMotivo : (String(latestRow.motivo_baja || '').trim() || 'DESERCIÓN');
+      await scopeNominasCohorte(
+        supabase
+          .from('nominas')
+          .update({
+            estado: 'CESADO',
+            activo: false,
+            tipo_reclutado: 'CESE',
+            motivo_baja: latestMot,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('documento', cleanDoc),
+        cohortScope
+      );
+    } else if (hasActiveAction || (latestRow && latestRow._sigla !== 'B') || (!latestRow && !isBajaAction)) {
+      await scopeNominasCohorte(
+        supabase
+          .from('nominas')
+          .update({
+            estado: 'ACTIVO',
+            activo: true,
+            tipo_reclutado: 'APTO',
+            motivo_baja: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('documento', cleanDoc),
+        cohortScope
+      );
+    }
+  } catch (err) {
+    console.warn('Aviso en syncBajaStreakAndNominaAfterEdit:', err);
+  }
+}
+
 export async function regularizarAsistenciaPostulante({
   documento,
   grupo_codigo,
@@ -3545,27 +3694,26 @@ export async function regularizarAsistenciaPostulante({
       const spreadsheetDate2 = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
       const isBaja = r.sigla === 'B';
 
-      // 1. Verificar si ya existe registro en consolidado_asistencias para esta fecha, grupo y campaña
-      let existingId = null;
+      // 1. Verificar si ya existen registros en consolidado_asistencias para esta fecha, grupo y campaña (todos los cortes)
+      let existingIds = [];
       try {
         let exQuery = supabase
           .from('consolidado_asistencias')
           .select('id')
           .eq('documento', cleanDoc)
           .in('fecha_registro_asistencia', [spreadsheetDate1, spreadsheetDate2, isoDate])
-          .or(`codigo_grupo.eq.${targetGroup},grupo.eq.${targetGroup}`)
-          .limit(1);
+          .or(`codigo_grupo.eq.${targetGroup},grupo.eq.${targetGroup}`);
         if (finalCampana) exQuery = exQuery.eq('campana', finalCampana);
         const { data: exRows } = await exQuery;
         if (exRows && exRows.length > 0) {
-          existingId = exRows[0].id;
+          existingIds = exRows.map(x => x.id).filter(Boolean);
         }
       } catch (errFind) {
         console.warn('Aviso verificando registro previo en consolidado:', errFind);
       }
 
-      if (existingId) {
-        // ACTUALIZAR solo estado, sigla, motivo_baja y tipo_reclutado, preservando 100% de nombres, celular y datos
+      if (existingIds.length > 0) {
+        // ACTUALIZAR todos los cortes de esa fecha: estado, sigla, motivo_baja y tipo_reclutado, preservando datos personales
         try {
           await supabase
             .from('consolidado_asistencias')
@@ -3576,7 +3724,7 @@ export async function regularizarAsistenciaPostulante({
               motivo_baja: isBaja ? (r.motivo_baja || 'DESERCIÓN') : '',
               fecha_hora_registro: nowStr
             })
-            .eq('id', existingId);
+            .in('id', existingIds);
         } catch (errUpd) {
           console.error('Error actualizando consolidado en regularización:', errUpd);
         }
@@ -3615,44 +3763,38 @@ export async function regularizarAsistenciaPostulante({
       // SoT = consolidado_asistencias. No se escribe asistencias_capacitacion (legacy).
     }
 
-    // 2. Sincronizar estado en nóminas si fue reactivado o quedó como baja (scoped a cohorte)
+    // 2. Unificar racha de bajas ('B') y sincronizar estado en nóminas (scoped a cohorte)
     const hasActiveAttendance = records.some(r => r.sigla === 'A' || r.sigla === 'I-OP');
     const lastRecord = records.length > 0 ? records[records.length - 1] : null;
     const isLatestBaja = Boolean(lastRecord && lastRecord.sigla === 'B');
     const latestMotive = isLatestBaja ? (lastRecord.motivo_baja || 'DESERCIÓN') : null;
+    const touchedBajaDates = records.filter(r => r.sigla === 'B' && r.fecha).map(r => r.fecha);
 
-    try {
-      const cohortScope = { grupo_codigo: targetGroup, campana: finalCampana };
-      if (hasActiveAttendance && !isLatestBaja) {
-        await scopeNominasCohorte(
-          supabase
-            .from('nominas')
-            .update({ estado: 'ACTIVO', activo: true, tipo_reclutado: 'APTO', motivo_baja: null, updated_at: new Date().toISOString() })
-            .eq('documento', cleanDoc),
-          cohortScope
-        );
-      } else if (isLatestBaja) {
-        await scopeNominasCohorte(
-          supabase
-            .from('nominas')
-            .update({ estado: 'CESADO', activo: false, tipo_reclutado: 'CESE', motivo_baja: latestMotive, updated_at: new Date().toISOString() })
-            .eq('documento', cleanDoc),
-          cohortScope
-        );
-      }
-    } catch (errNomSync) {
-      console.warn('Aviso sincronizando estado en nómina:', errNomSync);
-    }
+    await syncBajaStreakAndNominaAfterEdit({
+      documento: cleanDoc,
+      grupo_codigo: targetGroup,
+      campana: finalCampana,
+      touchedDatesIso: touchedBajaDates,
+      isBajaAction: isLatestBaja,
+      motivoBaja: latestMotive || '',
+      hasActiveAction: hasActiveAttendance && !isLatestBaja,
+    });
 
     // Invalidar cachés
+    invalidateCache('all_consolidado');
     invalidateCache('consolidado');
     invalidateCache('asistencias');
+    invalidateCache('all_asistencias_bajas');
+    invalidateCache('all_motivos_bajas');
     invalidateCache('postulantes');
     invalidateCache('nominas');
     invalidateCache('grupos_dia1');
+    invalidateCache('v_resumen_capacitacion_cohortes');
 
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gea-data-mutation', { detail: { grupo_codigo: targetGroup, documento: cleanDoc } }));
+      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+        detail: { grupo_codigo: targetGroup, documento: cleanDoc, source: 'asistencia_lote' }
+      }));
       window.dispatchEvent(new CustomEvent('gea-global-refresh'));
     }
 
@@ -3946,7 +4088,8 @@ export async function eliminarAsistenciaLoteFechas({
   semana = '',
   periodo = '',
   segmento = '',
-  fechas = []
+  fechas = [],
+  emitEvent = true
 }) {
   const cleanDoc = String(documento || '').trim();
   const targetGroup = String(grupo_codigo || '').trim();
@@ -4033,11 +4176,32 @@ export async function eliminarAsistenciaLoteFechas({
       console.warn('Error en delete de asistencias_capacitacion:', e);
     }
 
-    // Invalidar cachés sin disparar recarga de pantalla completa
+    if (emitEvent) {
+      await syncBajaStreakAndNominaAfterEdit({
+        documento: cleanDoc,
+        grupo_codigo: targetGroup,
+        campana: cleanCampana,
+        touchedDatesIso: isoDates,
+        isBajaAction: false,
+        hasActiveAction: false,
+      });
+    }
+
+    // Invalidar cachés sin disparar recarga completa en ConsolidadoPowerBI
     invalidateCache('all_consolidado');
+    invalidateCache('consolidado');
     invalidateCache('all_asistencias_bajas');
     invalidateCache('all_motivos_bajas');
     invalidateCache('asistencias');
+    invalidateCache('postulantes');
+    invalidateCache('nominas');
+    invalidateCache('v_resumen_capacitacion_cohortes');
+
+    if (emitEvent && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+        detail: { grupo_codigo: targetGroup, documento: cleanDoc, source: 'asistencia_lote' }
+      }));
+    }
 
     return { success: true };
   }
@@ -4103,7 +4267,8 @@ export async function guardarAsistenciaLoteFechas({
     semana: semana,
     periodo: periodo,
     segmento: segmento,
-    fechas: fechas
+    fechas: fechas,
+    emitEvent: false
   });
 
   const isBaja = sigla === 'B';
@@ -4290,10 +4455,32 @@ export async function guardarAsistenciaLoteFechas({
       }
     }
 
+    const touchedDatesIso = asistenciasRows.map(r => r.fecha_asistencia).filter(Boolean);
+    await syncBajaStreakAndNominaAfterEdit({
+      documento: cleanDoc,
+      grupo_codigo: targetGroup,
+      campana: cleanCampana,
+      touchedDatesIso,
+      isBajaAction: isBaja,
+      motivoBaja: isBaja ? (motivo_baja || 'DESERCIÓN') : '',
+      hasActiveAction: sigla === 'A' || sigla === 'I-OP' || sigla === 'FI' || sigla === 'FJ',
+    });
+
     invalidateCache('all_consolidado');
+    invalidateCache('consolidado');
     invalidateCache('all_asistencias_bajas');
     invalidateCache('all_motivos_bajas');
     invalidateCache('asistencias');
+    invalidateCache('postulantes');
+    invalidateCache('nominas');
+    invalidateCache('grupos_dia1');
+    invalidateCache('v_resumen_capacitacion_cohortes');
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+        detail: { grupo_codigo: targetGroup, documento: cleanDoc, source: 'asistencia_lote' }
+      }));
+    }
 
     return { success: true, rows: consolidadoRows };
   }

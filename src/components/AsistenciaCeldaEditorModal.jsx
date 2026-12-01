@@ -17,6 +17,7 @@ import {
 import {
   guardarAsistenciaLoteFechas,
   eliminarAsistenciaLoteFechas,
+  fetchMotivosBaja,
   getTodayLocalPeru,
   parseFechaAsistencia
 } from '../lib/dataService'
@@ -99,6 +100,7 @@ export default function AsistenciaCeldaEditorModal({
   const [selectedSigla, setSelectedSigla] = useState('A')
   const [motivoBaja, setMotivoBaja] = useState('DESERCIÓN')
   const [otroMotivo, setOtroMotivo] = useState('')
+  const [loadedMotivos, setLoadedMotivos] = useState([])
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [errorMsg, setErrorMsg] = useState(null)
@@ -114,6 +116,16 @@ export default function AsistenciaCeldaEditorModal({
   }
 
   useEffect(() => {
+    if (isOpen && (!motivosBaja || motivosBaja.length === 0)) {
+      fetchMotivosBaja().then(res => {
+        if (Array.isArray(res) && res.length > 0) {
+          setLoadedMotivos(res)
+        }
+      }).catch(() => {})
+    }
+  }, [isOpen, motivosBaja])
+
+  useEffect(() => {
     if (isOpen && cellData) {
       // Iniciar con la fecha donde se hizo clic si no es futura
       const initialDate = cellData.fecha
@@ -123,7 +135,7 @@ export default function AsistenciaCeldaEditorModal({
         setSelectedDates(new Set())
       }
       setSelectedSigla(cellData.siglaActual || 'A')
-      setMotivoBaja('DESERCIÓN')
+      setMotivoBaja(cellData.rowInfo?.motivo_baja || 'DESERCIÓN')
       setOtroMotivo('')
       setErrorMsg(null)
       setSuccessMsg(null)
@@ -132,9 +144,11 @@ export default function AsistenciaCeldaEditorModal({
 
   if (!isOpen || !cellData) return null
 
-  const listaMotivos = motivosBaja?.length
-    ? motivosBaja.map(m => (typeof m === 'string' ? m : m.motivo || m.nombre)).filter(Boolean)
-    : MOTIVOS_DEFAULT
+  const effectiveMotivosSource = (motivosBaja && motivosBaja.length > 0) ? motivosBaja : loadedMotivos
+  const listaMotivos = Array.from(new Set([
+    ...MOTIVOS_DEFAULT,
+    ...(effectiveMotivosSource || []).map(m => (typeof m === 'string' ? m : m.motivo || m.nombre)).filter(Boolean),
+  ])).filter(m => m !== 'OTRO').concat(['OTRO'])
 
   // Toggles de selección de fechas
   const toggleDate = (date) => {

@@ -445,20 +445,24 @@ export default function App() {
     }
   }, [loadAllData, loadHeavyData, loadAuditData])
 
-  // ── ESCUCHA DE MUTACIONES LOCALES (Actualizaciones de nómina, Día 1, etc.) ──
+  // ── ESCUCHA DE MUTACIONES LOCALES (Actualizaciones de nómina, Día 1, regularizaciones, etc.) ──
   useEffect(() => {
     let timer = null
+    const refreshLiveData = async () => {
+      loadAllData({ silent: true })
+      if (hasLoadedHeavyRef.current) {
+        invalidateCache('asistencias')
+        const a = await fetchAsistencias({ since: '2026-10-01' }).catch(() => null)
+        if (Array.isArray(a)) setAsistencias(a)
+      }
+    }
     const handleDataMutation = () => {
       clearTimeout(timer)
-      timer = setTimeout(() => {
-        loadAllData({ silent: true })
-      }, 400)
+      timer = setTimeout(refreshLiveData, 400)
     }
     const handleCacheRefreshed = () => {
       clearTimeout(timer)
-      timer = setTimeout(() => {
-        loadAllData({ silent: true })
-      }, 400)
+      timer = setTimeout(refreshLiveData, 400)
     }
     window.addEventListener('gea-data-mutation', handleDataMutation)
     window.addEventListener('gea-cache-refreshed', handleCacheRefreshed)
