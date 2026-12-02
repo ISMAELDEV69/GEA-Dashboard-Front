@@ -449,21 +449,23 @@ export default function NominaGridEditor({
   }
 
   const RESUMEN_RELEVANT_KEYS = new Set(['condicion', 'dia_0', 'dia_1', 'estado', 'activo', 'documento', 'grupo_codigo', 'campana', 'modalidad'])
+  const IOP_RELEVANT_KEYS = new Set(['condicion', 'documento', 'activo', 'estado'])
 
   const notifyNominaMutation = (changedKeys = [], extraCaches = []) => {
     const affectsResumen = changedKeys.some(k => RESUMEN_RELEVANT_KEYS.has(k))
+    const touchesIop = changedKeys.some(k => IOP_RELEVANT_KEYS.has(k))
     invalidateCache('postulantes')
     invalidateCache('grupos_dia1')
     invalidateCache('grupos_con_metas')
     extraCaches.forEach(prefix => invalidateCache(prefix))
     if (affectsResumen) {
-      invalidateCache('dynamic_iop_ftes_map')
+      if (touchesIop) invalidateCache('dynamic_iop_ftes_map')
       invalidateCache('v_resumen_capacitacion_cohortes')
       invalidateCache('resumen_cap_')
       invalidateCache('all_consolidado')
     }
     window.dispatchEvent(new CustomEvent('gea-data-mutation', {
-      detail: { grupo_codigo: grupoCodigo, campana, keys: changedKeys, affectsResumen }
+      detail: { grupo_codigo: grupoCodigo, campana, keys: changedKeys, affectsResumen, touchesIop, source: 'nomina_edit' }
     }))
   }
 

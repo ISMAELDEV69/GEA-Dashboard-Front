@@ -448,6 +448,7 @@ export default function App() {
   // ── ESCUCHA DE MUTACIONES LOCALES (Actualizaciones de nómina, Día 1, regularizaciones, etc.) ──
   useEffect(() => {
     let timer = null
+    const CATALOG_CACHE_PREFIXES = ['reclutadores', 'sedes', 'campanas', 'motivos', 'module_permissions', 'app_roles', 'homologadas', 'formadores', 'grupos']
     const refreshLiveData = async () => {
       loadAllData({ silent: true })
       if (hasLoadedHeavyRef.current) {
@@ -456,13 +457,22 @@ export default function App() {
         if (Array.isArray(a)) setAsistencias(a)
       }
     }
-    const handleDataMutation = () => {
+    const handleDataMutation = (e) => {
+      const detail = e?.detail || {}
+      // Las mutaciones puntuales por cohorte (asistencia/nómina) se refrescan quirúrgicamente en cada vista sin re-descargar 100k+ asistencias ni catálogos
+      if (!detail.requireFullReload && (detail.grupo_codigo || detail.source === 'asistencia_lote' || detail.source === 'nomina_edit')) {
+        return
+      }
       clearTimeout(timer)
       timer = setTimeout(refreshLiveData, 400)
     }
-    const handleCacheRefreshed = () => {
+    const handleCacheRefreshed = (e) => {
+      const key = String(e?.detail?.key || '')
+      if (key && !CATALOG_CACHE_PREFIXES.some(prefix => key.startsWith(prefix))) {
+        return
+      }
       clearTimeout(timer)
-      timer = setTimeout(refreshLiveData, 400)
+      timer = setTimeout(() => loadAllData({ silent: true }), 400)
     }
     window.addEventListener('gea-data-mutation', handleDataMutation)
     window.addEventListener('gea-cache-refreshed', handleCacheRefreshed)

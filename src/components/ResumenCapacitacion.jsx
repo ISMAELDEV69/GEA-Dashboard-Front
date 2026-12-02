@@ -5,6 +5,7 @@ import ResumenRankingFormadoresView from './dashboard/ResumenRankingFormadoresVi
 import { supabase } from '../lib/supabase';
 import { 
   fetchResumenCapacitacionOptimizado,
+  refreshResumenCohorteUnica,
   calculateMetricasResumenCapacitacionFast, 
   parseFechaAsistencia, 
   formatFechaRegistro,
@@ -681,21 +682,76 @@ export default function ResumenCapacitacion({
     loadData(false);
   }, [loadData, grupos.length, campanasMetas.length, postulantes.length, asistencias.length]);
 
-  // Escuchar refresco global y mutaciones relevantes (ej. cambio de condición laboral en Nómina)
+  // Escuchar refresco global, mutaciones relevantes (quirúrgico por cohorte para mínimo Egress) y SWR caché
   useEffect(() => {
     let mutationTimer = null;
-    const handleRefresh = () => loadData(true);
+    const handleRefresh = (e) => {
+      // Si el global-refresh vino de una regularización puntual, ya se maneja en handleMutation sin descargar 426 cohortes
+      if (e?.detail?.reason === 'asistencia_lote') return;
+      loadData(true);
+    };
     const handleMutation = (e) => {
-      if (e?.detail?.affectsResumen === false) return;
+      const detail = e?.detail || {};
+      if (detail.affectsResumen === false) return;
       clearTimeout(mutationTimer);
-      mutationTimer = setTimeout(() => loadData(true), 450);
+      mutationTimer = setTimeout(async () => {
+        if (detail.grupo_codigo) {
+          try {
+            const updatedRows = await refreshResumenCohorteUnica(
+              detail.grupo_codigo,
+              detail.campana || '',
+              { touchesIop: Boolean(detail.touchesIop) }
+            );
+            if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+              setData(prev => {
+                if (!Array.isArray(prev) || prev.length === 0) return prev;
+                const byKey = new Map(
+                  updatedRows.map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
+                );
+                let replaced = false;
+                const next = prev.map(row => {
+                  const key = `${String(row.grupo_codigo || '').trim().toUpperCase()}|${String(row.campana || '').trim().toUpperCase()}`;
+                  if (byKey.has(key)) {
+                    replaced = true;
+                    const match = byKey.get(key);
+                    byKey.delete(key);
+                    return match;
+                  }
+                  return row;
+                });
+                if (byKey.size > 0) {
+                  byKey.forEach(r => next.push(r));
+                  replaced = true;
+                }
+                return replaced ? next : prev;
+              });
+              return;
+            }
+          } catch (err) {
+            console.warn('Error en refresco quirúrgico de cohorte, usando recarga completa:', err);
+          }
+        }
+        loadData(true);
+      }, 400);
+    };
+    const handleCacheRefreshed = async (e) => {
+      const k = String(e?.detail?.key || '');
+      if (!k.startsWith('v_resumen_capacitacion_cohortes') && k !== 'dynamic_iop_ftes_map') return;
+      try {
+        const fresh = await fetchResumenCapacitacionOptimizado(false);
+        if (Array.isArray(fresh) && fresh.length > 0) setData(fresh);
+      } catch {
+        // fallback silencioso si falla refresh en segundo plano
+      }
     };
     window.addEventListener('gea-global-refresh', handleRefresh);
     window.addEventListener('gea-data-mutation', handleMutation);
+    window.addEventListener('gea-cache-refreshed', handleCacheRefreshed);
     return () => {
       clearTimeout(mutationTimer);
       window.removeEventListener('gea-global-refresh', handleRefresh);
       window.removeEventListener('gea-data-mutation', handleMutation);
+      window.removeEventListener('gea-cache-refreshed', handleCacheRefreshed);
     };
   }, [loadData]);
 

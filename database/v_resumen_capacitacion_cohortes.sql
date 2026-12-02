@@ -94,6 +94,9 @@ CREATE INDEX IF NOT EXISTS idx_asistencias_grupo_campana_sigla
 CREATE INDEX IF NOT EXISTS idx_nominas_grupo_campana_activo 
   ON public.nominas (grupo_codigo, campana, activo);
 
+CREATE INDEX IF NOT EXISTS idx_descuentos_dni_campana
+  ON public.descuentos (dni_ce, campana);
+
 -- 4. Vista Principal: v_resumen_capacitacion_cohortes
 -- Deserción (todas las campañas): último corte sigla B, sin Baja Día 1,
 -- sin Sobredotación, sin Descuento, sin I-OP posterior. Quien se recuperó a A/I-OP no cuenta.
@@ -101,7 +104,7 @@ CREATE INDEX IF NOT EXISTS idx_nominas_grupo_campana_activo
 -- B arrastrada a fechas de OJT sin pisar piso cuenta como deserción de aula.
 DROP VIEW IF EXISTS public.v_resumen_capacitacion_cohortes CASCADE;
 CREATE OR REPLACE VIEW public.v_resumen_capacitacion_cohortes AS
-WITH cohortes_base AS (
+WITH cohortes_base AS MATERIALIZED (
   SELECT 
     c.codigo AS grupo_codigo,
     c.campana,
@@ -117,6 +120,8 @@ WITH cohortes_base AS (
     c.fecha_registro,
     c.fecha_inicio_ojt,
     c.fecha_ingreso_op,
+    REGEXP_REPLACE(UPPER(COALESCE(c.codigo::text, '')), '[^A-Z0-9]', '', 'g') AS grupo_clean,
+    RIGHT(REGEXP_REPLACE(COALESCE(c.codigo::text, ''), '[^0-9]', '', 'g'), 3) AS grupo_tail3,
     -- Meta RQ FTEs: Solo se consideran las áreas RECLUTAMIENTO y RECUPERADO
     CASE 
       WHEN UPPER(TRIM(COALESCE(c.area_traslado, ''))) IN ('RECLUTAMIENTO', 'RECUPERADO')
@@ -144,92 +149,107 @@ nominas_agg AS (
     COUNT(DISTINCT CASE WHEN UPPER(COALESCE(n.dia_0, '')) = 'ASISTIO' THEN n.documento END) AS nom_asistio_dia0,
     COUNT(DISTINCT CASE WHEN UPPER(COALESCE(n.dia_1, '')) = 'ASISTIO' THEN n.documento END) AS nom_asistio_dia1
   FROM public.nominas n
+  JOIN cohortes_base cb
+    ON cb.grupo_codigo::text = n.grupo_codigo::text
+   AND cb.campana::text = n.campana::text
   WHERE n.activo = true
   GROUP BY n.grupo_codigo, n.campana
 ),
-ultimo_corte AS (
-  SELECT DISTINCT ON (ca.codigo_grupo, ca.campana, ca.documento)
+consolidado_filtrado AS MATERIALIZED (
+  SELECT
+    ca.id,
     ca.codigo_grupo,
     ca.campana,
     ca.documento,
-    UPPER(TRIM(COALESCE(ca.sigla::text, ''))) AS sigla,
-    UPPER(TRIM(COALESCE(ca.motivo_baja::text, ''))) AS motivo,
-    UPPER(TRIM(COALESCE(ca.estado::text, ''))) AS estado,
-    parse_fecha_asistencia(ca.fecha_registro_asistencia::text) AS fecha_corte
+    UPPER(TRIM(COALESCE(ca.documento::text, ''))) AS doc_u,
+    UPPER(TRIM(COALESCE(ca.campana::text, ''))) AS camp_u,
+    UPPER(TRIM(COALESCE(ca.sigla::text, ''))) AS sigla_u,
+    UPPER(TRIM(COALESCE(ca.motivo_baja::text, ''))) AS motivo_u,
+    UPPER(TRIM(COALESCE(ca.estado::text, ''))) AS estado_u,
+    UPPER(COALESCE(ca.condicion_laboral::text, '')) AS cond_u,
+    parse_fecha_asistencia(ca.fecha_registro_asistencia::text) AS fecha_d,
+    cb.fecha_registro,
+    cb.fecha_inicio_ojt,
+    cb.fecha_ingreso_op,
+    cb.grupo_clean,
+    cb.grupo_tail3
   FROM public.consolidado_asistencias ca
   JOIN cohortes_base cb
     ON cb.grupo_codigo::text = ca.codigo_grupo::text
    AND cb.campana::text = ca.campana::text
-  ORDER BY ca.codigo_grupo, ca.campana, ca.documento,
-           parse_fecha_asistencia(ca.fecha_registro_asistencia::text) DESC NULLS LAST,
-           ca.id DESC
+),
+ultimo_corte AS (
+  SELECT DISTINCT ON (cf.codigo_grupo, cf.campana, cf.documento)
+    cf.codigo_grupo,
+    cf.campana,
+    cf.documento,
+    cf.sigla_u AS sigla,
+    cf.motivo_u AS motivo,
+    cf.estado_u AS estado,
+    cf.fecha_d AS fecha_corte
+  FROM consolidado_filtrado cf
+  ORDER BY cf.codigo_grupo, cf.campana, cf.documento,
+           cf.fecha_d DESC NULLS LAST,
+           cf.id DESC
 ),
 flags_asistencia AS (
   SELECT
-    ca.codigo_grupo,
-    ca.campana,
-    ca.documento,
+    cf.codigo_grupo,
+    cf.campana,
+    cf.documento,
+    MAX(cf.doc_u) AS doc_u,
+    MAX(cf.camp_u) AS camp_u,
+    MAX(cf.fecha_registro) AS fecha_registro,
+    MAX(cf.fecha_ingreso_op) AS fecha_ingreso_op,
+    MAX(cf.grupo_clean) AS grupo_clean,
+    MAX(cf.grupo_tail3) AS grupo_tail3,
     -- Solo asistencia real en aula/operación (nunca FJ/B solos ni Día 1 de Reclutamiento)
-    BOOL_OR(UPPER(TRIM(ca.sigla::text)) = ANY (ARRAY['A', 'I-OP', 'CAPACITACION', 'OJT'])) AS has_asistencia_valida,
+    BOOL_OR(cf.sigla_u = ANY (ARRAY['A', 'I-OP', 'CAPACITACION', 'OJT'])) AS has_asistencia_valida,
     BOOL_OR(
-      UPPER(TRIM(ca.sigla::text)) = 'I-OP'
-      OR UPPER(COALESCE(ca.estado::text, '')) IN ('INGRESO A OPERACION', 'I-OP')
+      cf.sigla_u = 'I-OP'
+      OR cf.estado_u IN ('INGRESO A OPERACION', 'I-OP')
     ) AS has_iop,
     BOOL_OR(
-      UPPER(TRIM(ca.sigla::text)) IN ('A', 'FJ', 'OJT', 'CAPACITACION')
-      AND cb.fecha_inicio_ojt IS NOT NULL
-      AND parse_fecha_asistencia(ca.fecha_registro_asistencia::text) >= cb.fecha_inicio_ojt
+      cf.sigla_u IN ('A', 'FJ', 'OJT', 'CAPACITACION')
+      AND cf.fecha_inicio_ojt IS NOT NULL
+      AND cf.fecha_d >= cf.fecha_inicio_ojt
     ) AS attended_ojt,
     BOOL_OR(
-      UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%BAJA DIA 1%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%BAJA D1%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%NO SHOW%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%NO_SHOW%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%NO-SHOW%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%PERIODO GRACIA%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%ABANDONO DIA 1%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%DESISTIMIENTO DIA 1%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%NO SE PRESENTO%'
-      OR UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%NO ASISTIO DIA 1%'
-      OR UPPER(COALESCE(ca.estado::text, '')) LIKE '%BAJA DIA 1%'
-      OR UPPER(COALESCE(ca.estado::text, '')) LIKE '%BAJA D1%'
+      cf.motivo_u LIKE '%BAJA DIA 1%'
+      OR cf.motivo_u LIKE '%BAJA D1%'
+      OR cf.motivo_u LIKE '%NO SHOW%'
+      OR cf.motivo_u LIKE '%NO_SHOW%'
+      OR cf.motivo_u LIKE '%NO-SHOW%'
+      OR cf.motivo_u LIKE '%PERIODO GRACIA%'
+      OR cf.motivo_u LIKE '%ABANDONO DIA 1%'
+      OR cf.motivo_u LIKE '%DESISTIMIENTO DIA 1%'
+      OR cf.motivo_u LIKE '%NO SE PRESENTO%'
+      OR cf.motivo_u LIKE '%NO ASISTIO DIA 1%'
+      OR cf.estado_u LIKE '%BAJA DIA 1%'
+      OR cf.estado_u LIKE '%BAJA D1%'
     ) AS had_baja_dia1_anytime,
     BOOL_OR(
-      UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%SOBREDOT%'
-      OR UPPER(COALESCE(ca.estado::text, '')) LIKE '%SOBREDOT%'
+      cf.motivo_u LIKE '%SOBREDOT%'
+      OR cf.estado_u LIKE '%SOBREDOT%'
     ) AS is_sobredotacion,
     BOOL_OR(
-      UPPER(COALESCE(ca.motivo_baja::text, '')) LIKE '%DESCUENTO%'
-      OR UPPER(COALESCE(ca.estado::text, '')) LIKE '%DESCUENTO%'
-      OR UPPER(TRIM(ca.sigla::text)) = 'DESC'
+      cf.motivo_u LIKE '%DESCUENTO%'
+      OR cf.estado_u LIKE '%DESCUENTO%'
+      OR cf.sigla_u = 'DESC'
     ) AS is_descuento
-  FROM public.consolidado_asistencias ca
-  JOIN cohortes_base cb
-    ON cb.grupo_codigo::text = ca.codigo_grupo::text
-   AND cb.campana::text = ca.campana::text
-  GROUP BY ca.codigo_grupo, ca.campana, ca.documento
+  FROM consolidado_filtrado cf
+  GROUP BY cf.codigo_grupo, cf.campana, cf.documento
 ),
-descuentos_aprobados AS (
-  SELECT DISTINCT
-    cb.grupo_codigo,
-    cb.campana,
-    UPPER(TRIM(COALESCE(d.dni_ce::text, ''))) AS documento
+descuentos_norm AS MATERIALIZED (
+  SELECT
+    UPPER(TRIM(COALESCE(d.dni_ce::text, ''))) AS dni_u,
+    UPPER(TRIM(COALESCE(d.campana::text, ''))) AS camp_u,
+    REGEXP_REPLACE(UPPER(COALESCE(d.grupo_cap::text, '')), '[^A-Z0-9]', '', 'g') AS grupo_clean,
+    RIGHT(REGEXP_REPLACE(COALESCE(d.grupo_cap::text, ''), '[^0-9]', '', 'g'), 3) AS tail3,
+    COALESCE(d.fecha_registro::date, d.fecha_baja::date) AS fecha_d
   FROM public.descuentos d
-  JOIN cohortes_base cb
-    ON UPPER(TRIM(COALESCE(d.campana::text, ''))) = UPPER(TRIM(COALESCE(cb.campana::text, '')))
-   AND (
-     REGEXP_REPLACE(UPPER(COALESCE(d.grupo_cap::text, '')), '[^A-Z0-9]', '', 'g')
-       = REGEXP_REPLACE(UPPER(COALESCE(cb.grupo_codigo::text, '')), '[^A-Z0-9]', '', 'g')
-     OR (
-       RIGHT(REGEXP_REPLACE(COALESCE(d.grupo_cap::text, ''), '[^0-9]', '', 'g'), 3) <> ''
-       AND RIGHT(REGEXP_REPLACE(COALESCE(d.grupo_cap::text, ''), '[^0-9]', '', 'g'), 3)
-         = RIGHT(REGEXP_REPLACE(COALESCE(cb.grupo_codigo::text, ''), '[^0-9]', '', 'g'), 3)
-       AND COALESCE(d.fecha_registro::date, d.fecha_baja::date)
-         BETWEEN (COALESCE(cb.fecha_registro, cb.fecha_inicio_ojt, DATE '2026-01-01') - 7)
-             AND (COALESCE(cb.fecha_ingreso_op, cb.fecha_registro + 45, CURRENT_DATE) + 15)
-     )
-   )
   WHERE UPPER(TRIM(COALESCE(d.dni_ce::text, ''))) <> ''
+    AND UPPER(TRIM(COALESCE(d.campana::text, ''))) <> ''
     AND UPPER(TRIM(COALESCE(d.procede::text, ''))) NOT IN ('NO PROCEDE', 'NO')
     AND UPPER(TRIM(COALESCE(d.autoriza_rys::text, ''))) <> 'NO'
     AND (
@@ -244,6 +264,38 @@ descuentos_aprobados AS (
       )
     )
 ),
+postulantes_desc AS (
+  SELECT
+    f.codigo_grupo,
+    f.campana,
+    f.documento,
+    f.has_asistencia_valida,
+    f.has_iop,
+    f.attended_ojt,
+    f.is_sobredotacion,
+    f.had_baja_dia1_anytime,
+    f.is_descuento AS is_descuento_asistencia,
+    (
+      NOT COALESCE(f.has_iop, false)
+      AND NOT COALESCE(f.is_descuento, false)
+      AND EXISTS (
+        SELECT 1
+        FROM descuentos_norm dn
+        WHERE dn.dni_u = f.doc_u
+          AND dn.camp_u = f.camp_u
+          AND (
+            dn.grupo_clean = f.grupo_clean
+            OR (
+              dn.tail3 <> ''
+              AND dn.tail3 = f.grupo_tail3
+              AND dn.fecha_d BETWEEN (COALESCE(f.fecha_registro, DATE '2026-01-01') - 7)
+                                 AND (COALESCE(f.fecha_ingreso_op, f.fecha_registro + 45, CURRENT_DATE) + 15)
+            )
+          )
+      )
+    ) AS has_descuento_tabla
+  FROM flags_asistencia f
+),
 postulantes_asistencias AS (
   SELECT
     f.codigo_grupo,
@@ -256,50 +308,45 @@ postulantes_asistencias AS (
     (
       NOT COALESCE(f.has_iop, false)
       AND (
-        COALESCE(f.is_descuento, false)
+        COALESCE(f.is_descuento_asistencia, false)
         OR COALESCE(u.motivo, '') LIKE '%DESCUENTO%'
         OR COALESCE(u.estado, '') LIKE '%DESCUENTO%'
         OR UPPER(COALESCE(u.sigla, '')) = 'DESC'
-        OR da.documento IS NOT NULL
+        OR COALESCE(f.has_descuento_tabla, false)
       )
     ) AS is_descuento,
     u.fecha_corte,
+    -- Baja Día 1: solo quienes NUNCA asistieron (ni 'A' ni 'I-OP'), igual que Control de Asistencia
     (
-      f.had_baja_dia1_anytime
-      OR COALESCE(u.motivo, '') LIKE '%BAJA DIA 1%'
-      OR COALESCE(u.motivo, '') LIKE '%BAJA D1%'
-      OR COALESCE(u.estado, '') LIKE '%BAJA DIA 1%'
-      OR COALESCE(u.estado, '') LIKE '%BAJA D1%'
-      OR (
-        NOT COALESCE(f.has_asistencia_valida, false)
-        AND NOT COALESCE(f.has_iop, false)
-        AND (COALESCE(u.sigla, '') = 'B' OR COALESCE(u.estado, '') = 'CESADO')
+      NOT COALESCE(f.has_asistencia_valida, false)
+      AND NOT COALESCE(f.has_iop, false)
+      AND (
+        f.had_baja_dia1_anytime
+        OR COALESCE(u.motivo, '') LIKE '%BAJA DIA 1%'
+        OR COALESCE(u.motivo, '') LIKE '%BAJA D1%'
+        OR COALESCE(u.estado, '') LIKE '%BAJA DIA 1%'
+        OR COALESCE(u.estado, '') LIKE '%BAJA D1%'
+        OR COALESCE(u.sigla, '') = 'B'
+        OR COALESCE(u.estado, '') = 'CESADO'
       )
     ) AS is_baja_dia1,
+    -- Quien sí asistió en aula ('A') y luego causó baja ('B') es Desertor de Formación (salvo Sobredotación o Descuento)
     (
       COALESCE(u.sigla, '') = 'B'
       AND COALESCE(f.has_asistencia_valida, false)
       AND NOT COALESCE(f.has_iop, false)
-      AND NOT f.had_baja_dia1_anytime
-      AND COALESCE(u.motivo, '') NOT LIKE '%BAJA DIA 1%'
-      AND COALESCE(u.motivo, '') NOT LIKE '%BAJA D1%'
-      AND COALESCE(u.estado, '') NOT LIKE '%BAJA DIA 1%'
       AND NOT COALESCE(f.is_sobredotacion, false)
-      AND NOT COALESCE(f.is_descuento, false)
-      AND da.documento IS NULL
+      AND NOT COALESCE(f.is_descuento_asistencia, false)
+      AND NOT COALESCE(f.has_descuento_tabla, false)
       AND COALESCE(u.motivo, '') NOT LIKE '%SOBREDOT%'
       AND COALESCE(u.motivo, '') NOT LIKE '%DESCUENTO%'
       AND COALESCE(u.estado, '') NOT LIKE '%DESCUENTO%'
     ) AS is_desertor_formacion
-  FROM flags_asistencia f
+  FROM postulantes_desc f
   LEFT JOIN ultimo_corte u
     ON u.codigo_grupo = f.codigo_grupo
    AND u.campana = f.campana
    AND u.documento = f.documento
-  LEFT JOIN descuentos_aprobados da
-    ON da.grupo_codigo = f.codigo_grupo
-   AND da.campana = f.campana
-   AND da.documento = UPPER(TRIM(COALESCE(f.documento::text, '')))
 ),
 asistencias_agg AS (
   SELECT
@@ -334,21 +381,17 @@ asistencias_agg AS (
       THEN pa.documento
     END) AS activos_ojt
   FROM postulantes_asistencias pa
-  JOIN cohortes_base cb
-    ON cb.grupo_codigo::text = pa.codigo_grupo::text
-   AND cb.campana::text = pa.campana::text
   GROUP BY pa.codigo_grupo, pa.campana
 ),
 iop_personas AS (
   SELECT 
-    ca.codigo_grupo,
-    ca.campana,
-    ca.documento,
-    MAX(CASE WHEN UPPER(COALESCE(ca.condicion_laboral, '')) LIKE '%PART%' THEN 0.5 ELSE 1.0 END) AS fte
-  FROM public.consolidado_asistencias ca
-  JOIN cohortes_base cb ON cb.grupo_codigo = ca.codigo_grupo AND cb.campana = ca.campana
-  WHERE ca.sigla = 'I-OP' OR UPPER(ca.estado) IN ('INGRESO A OPERACION', 'I-OP')
-  GROUP BY ca.codigo_grupo, ca.campana, ca.documento
+    cf.codigo_grupo,
+    cf.campana,
+    cf.documento,
+    MAX(CASE WHEN cf.cond_u LIKE '%PART%' THEN 0.5 ELSE 1.0 END) AS fte
+  FROM consolidado_filtrado cf
+  WHERE cf.sigla_u = 'I-OP' OR cf.estado_u IN ('INGRESO A OPERACION', 'I-OP')
+  GROUP BY cf.codigo_grupo, cf.campana, cf.documento
 ),
 iop_agg AS (
   SELECT 

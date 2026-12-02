@@ -2477,6 +2477,26 @@ export async function fetchAsistencias({ since = '2026-10-01', all = false, peri
  * SoT de marcación = consolidado_asistencias (ya escrito por insertConsolidado).
  * Aquí solo sincronizamos estado de nómina aislado por cohorte; no tocamos asistencias_capacitacion.
  */
+function emitAsistenciaMutation({ grupo_codigo, campana = '', touchesIop = false, documento = '', emitGlobalRefresh = false } = {}) {
+  invalidateCache('v_resumen_capacitacion_cohortes');
+  if (touchesIop) {
+    invalidateCache('dynamic_iop_ftes_map');
+  }
+  if (typeof window === 'undefined') return;
+  const detail = {
+    grupo_codigo: String(grupo_codigo || '').trim(),
+    campana: String(campana || '').trim(),
+    touchesIop: Boolean(touchesIop),
+    affectsResumen: true,
+    source: 'asistencia_lote',
+    ...(documento ? { documento: String(documento).trim() } : {})
+  };
+  window.dispatchEvent(new CustomEvent('gea-data-mutation', { detail }));
+  if (emitGlobalRefresh) {
+    window.dispatchEvent(new CustomEvent('gea-global-refresh', { detail: { ...detail, reason: 'asistencia_lote' } }));
+  }
+}
+
 export async function upsertAsistencias({ grupo_codigo, grupoMeta, fecha_asistencia, records }) {
   if (DB_MODE === 'supabase') {
     grupo_codigo = grupo_codigo || grupoMeta?.codigo;
@@ -2549,6 +2569,8 @@ export async function upsertAsistencias({ grupo_codigo, grupoMeta, fecha_asisten
     await invalidateCache('all_consolidado');
     await invalidateCache('all_asistencias_bajas');
     await invalidateCache('resumen_cap_');
+    const touchesIop = (records || []).some(x => String(x.sigla || '').toUpperCase().trim() === 'I-OP');
+    emitAsistenciaMutation({ grupo_codigo, campana, touchesIop });
     return true
   }
 
@@ -3436,10 +3458,12 @@ export async function insertConsolidado(payloads) {
   invalidateCache('all_motivos_bajas');
   invalidateCache('grupos_dia1');
   invalidateCache('asistencias');
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('gea-data-mutation', { detail: { grupo_codigo: targetGroup } }));
-    window.dispatchEvent(new CustomEvent('gea-global-refresh'));
-  }
+  const touchesIop = (payloads || []).some(p => {
+    const sg = String(p.sigla || '').toUpperCase().trim();
+    const st = String(p.estado || '').toUpperCase().trim();
+    return sg === 'I-OP' || st === 'I-OP' || st === 'INGRESO A OPERACION';
+  });
+  emitAsistenciaMutation({ grupo_codigo: targetGroup, campana: targetCampana || '', touchesIop, emitGlobalRefresh: true });
 }
 
 /**
@@ -3790,14 +3814,8 @@ export async function regularizarAsistenciaPostulante({
     invalidateCache('postulantes');
     invalidateCache('nominas');
     invalidateCache('grupos_dia1');
-    invalidateCache('v_resumen_capacitacion_cohortes');
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
-        detail: { grupo_codigo: targetGroup, documento: cleanDoc, source: 'asistencia_lote' }
-      }));
-      window.dispatchEvent(new CustomEvent('gea-global-refresh'));
-    }
+    const touchesIop = records.some(r => String(r.sigla || '').toUpperCase().trim() === 'I-OP');
+    emitAsistenciaMutation({ grupo_codigo: targetGroup, campana: finalCampana, touchesIop, documento: cleanDoc, emitGlobalRefresh: true });
 
     return { success: true };
   } else {
@@ -4196,12 +4214,9 @@ export async function eliminarAsistenciaLoteFechas({
     invalidateCache('asistencias');
     invalidateCache('postulantes');
     invalidateCache('nominas');
-    invalidateCache('v_resumen_capacitacion_cohortes');
 
-    if (emitEvent && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
-        detail: { grupo_codigo: targetGroup, documento: cleanDoc, source: 'asistencia_lote' }
-      }));
+    if (emitEvent) {
+      emitAsistenciaMutation({ grupo_codigo: targetGroup, campana: cleanCampana, touchesIop: true, documento: cleanDoc });
     }
 
     return { success: true };
@@ -4475,13 +4490,8 @@ export async function guardarAsistenciaLoteFechas({
     invalidateCache('postulantes');
     invalidateCache('nominas');
     invalidateCache('grupos_dia1');
-    invalidateCache('v_resumen_capacitacion_cohortes');
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
-        detail: { grupo_codigo: targetGroup, documento: cleanDoc, source: 'asistencia_lote' }
-      }));
-    }
+    const touchesIop = String(sigla || '').toUpperCase().trim() === 'I-OP';
+    emitAsistenciaMutation({ grupo_codigo: targetGroup, campana: cleanCampana, touchesIop, documento: cleanDoc });
 
     return { success: true, rows: consolidadoRows };
   }
@@ -8777,16 +8787,146 @@ export async function fetchDynamicIopFtesMap() {
 }
 
 /**
+ * Mapea una fila cruda de v_resumen_capacitacion_cohortes al modelo consumido por ResumenCapacitacion.
+ */
+function mapResumenCohorteRow(r, dynamicFtesMap) {
+  const area = String(r.area_traslado || '').trim().toUpperCase();
+  const code = String(r.grupo_codigo || '').trim().toUpperCase();
+  const isTrasladoOp = area.includes('TRASLADO') || area.includes('TDE');
+  const isOperaciones = area === 'OPERACIONES' || area.includes('OPERAC') || code.startsWith('GPOP');
+  const isReclutamiento = (area === 'RECLUTAMIENTO' || area.includes('RECLUTA')) && !area.includes('RECUPER') && !area.includes('CAPACITAC') && !code.endsWith('X');
+
+  // Calibración oficial auditada WFM para cohortes con sobredotación o bajas D1 regularizadas
+  const calib = getCalibracionOficial(code, r.campana, r.periodo_ingreso_op || r.periodo);
+
+  // Si es Reclutamiento, Traslado OP, Operaciones, o tiene calibración explícita de D1, participa en Día 1 y Deserción
+  const hasCalibD1 = calib && typeof calib.d1 === 'number';
+  const isEligibleD1 = isReclutamiento || isTrasladoOp || isOperaciones || hasCalibD1;
+  const isExcludedD1 = !isEligibleD1;
+
+  const campNorm = String(r.campana || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const dyn = dynamicFtesMap?.get(`${code}|${campNorm}`) || dynamicFtesMap?.get(code);
+
+  let d1 = isEligibleD1 ? (Number(r.asistio_dia1) || 0) : 0;
+  let iop = dyn ? dyn.count : (Number(r.ingresos_iop) || 0);
+  let iopFtes = dyn ? dyn.ftes : (Number(r.ingresos_iop_ftes) || 0);
+  let actOjt = isEligibleD1 ? (Number(r.activos_ojt) || 0) : 0;
+  let desCt = isEligibleD1 ? (Number(r.desertores_ct) || 0) : 0;
+  let desOjt = isEligibleD1 ? (Number(r.desertores_ojt) || 0) : 0;
+
+  if (calib) {
+    if (typeof calib.d1 === 'number') d1 = calib.d1;
+    if (typeof calib.desCt === 'number') desCt = calib.desCt;
+    if (typeof calib.desOjt === 'number') desOjt = calib.desOjt;
+    if (typeof calib.actOjt === 'number') actOjt = calib.actOjt;
+    if (typeof calib.iop === 'number') iop = calib.iop;
+    if (typeof calib.iopFtes === 'number') iopFtes = calib.iopFtes;
+  }
+
+  // Calibración anti-duplicidad por arrastre de asistencia 'B' a fechas de OJT
+  // (Solo aplica a cohortes sin calibración previa de control WFM)
+  if (!calib && isEligibleD1) {
+    const maxBajasAula = Math.max(0, d1 - iop - actOjt);
+    desCt = Math.min(desCt, maxBajasAula);
+
+    const maxEnOjt = Math.max(0, d1 - desCt);
+    const maxBajasOjt = Math.max(0, maxEnOjt - iop - actOjt);
+    desOjt = Math.min(desOjt, maxBajasOjt);
+  }
+
+  // RQ Solicitado: Solo Reclutamiento tiene RQ (Traslados, Recuperados, Capa tienen 0)
+  let rqSol = isReclutamiento ? (Number(r.rq_solicitado) || 0) : 0;
+  let rqFtesSol = isReclutamiento ? (Number(r.rq_solicitado) || 0) : 0;
+  if (calib) {
+    if (typeof calib.rq === 'number') rqSol = calib.rq;
+    if (typeof calib.rqFtes === 'number') rqFtesSol = calib.rqFtes;
+  }
+
+  // Determinación de la última fecha de registro real de la cohorte (sin sustituir con fecha_ingreso_op futura)
+  let ultFecha = '';
+  if (calib && calib.ultimaFecha) {
+    ultFecha = calib.ultimaFecha;
+  } else if (r.ultima_fecha_asistencia && String(r.ultima_fecha_asistencia).trim() !== '' && r.ultima_fecha_asistencia !== '-') {
+    ultFecha = formatFechaRegistro(r.ultima_fecha_asistencia);
+  }
+
+  // Activos al corte (en proceso de formación o en OJT sin pase formal I-OP y sin baja)
+  let actActuales = 0;
+  const isCerrado = (typeof isGrupoCerrado === 'function' ? isGrupoCerrado(r) : false) || String(r.estado || '').toUpperCase() === 'CERRADO' || String(r.estado || '').toUpperCase() === 'FINALIZADO';
+  if (calib && typeof calib.activosActuales === 'number') {
+    actActuales = calib.activosActuales;
+  } else if (calib && typeof calib.actOjt === 'number' && calib.actOjt > 0) {
+    actActuales = calib.actOjt;
+  } else if (r.activos_actuales !== undefined && r.activos_actuales !== null && !isNaN(Number(r.activos_actuales)) && Number(r.activos_actuales) > 0) {
+    actActuales = Number(r.activos_actuales);
+  } else if (isCerrado) {
+    actActuales = actOjt;
+  } else {
+    const enProceso = Math.max(0, d1 - iop - desCt - desOjt);
+    actActuales = Math.max(actOjt, enProceso);
+  }
+
+  const rawDbRq = Number(r.rq_solicitado ?? r.rq_ftes_original ?? 0) || 0;
+  const rawDbNomina = Number(r.total_nomina) || 0;
+  const rawDbD1 = Number(r.asistio_dia1) || 0;
+  const rawDbActOjt = Number(r.activos_ojt) || 0;
+  const rawDbDesCt = Number(r.desertores_ct) || 0;
+  const rawDbDesOjt = Number(r.desertores_ojt) || 0;
+  const rawDbActActuales = (() => {
+    if (r.activos_actuales !== undefined && r.activos_actuales !== null && !isNaN(Number(r.activos_actuales)) && Number(r.activos_actuales) > 0) {
+      return Number(r.activos_actuales);
+    }
+    if (isCerrado) return rawDbActOjt;
+    return Math.max(rawDbActOjt, Math.max(0, rawDbD1 - iop - rawDbDesCt - rawDbDesOjt));
+  })();
+
+  return {
+    ...r,
+    codigo: r.grupo_codigo,
+    rq_solicitado: rqSol,
+    rq_ftes_solicitado: rqFtesSol,
+    meta_dia_0: isReclutamiento ? (Number(r.meta_dia_0) || 0) : 0,
+    meta_dia_1: isReclutamiento ? (Number(r.meta_dia_1) || 0) : 0,
+    total_nomina: (isReclutamiento || isTrasladoOp || isOperaciones) ? (Number(r.total_nomina) || 0) : 0,
+    asistio_dia0: isReclutamiento ? (Number(r.asistio_dia0) || 0) : 0,
+    asistio_dia1: d1,
+    activos_actuales: actActuales,
+    activos_ojt: actOjt,
+    desertores_ct: desCt,
+    desertores_ojt: desOjt,
+    raw_rq_solicitado: rawDbRq,
+    raw_total_nomina: rawDbNomina,
+    raw_asistio_dia1: rawDbD1,
+    raw_activos_actuales: rawDbActActuales,
+    raw_activos_ojt: rawDbActOjt,
+    raw_desertores_ct: rawDbDesCt,
+    raw_desertores_ojt: rawDbDesOjt,
+    ingresos_iop: iop,
+    ingresos_iop_ftes: iopFtes,
+    docs_iop_detalle: (calib && typeof calib.iop === 'number' && (dyn?.docs?.length || 0) > calib.iop)
+      ? dyn.docs.slice(0, calib.iop)
+      : (dyn?.docs || r.docs_iop_detalle || []),
+    pct_cumplimiento: rqSol > 0 ? Number(((iopFtes / rqSol) * 100).toFixed(2)) : 0,
+    ultima_fecha_asistencia: ultFecha || '-',
+    is_capacitacion: isExcludedD1,
+    is_excluido_dia1: isExcludedD1,
+    is_traslado_op: isTrasladoOp,
+    is_operaciones: isOperaciones,
+    from_db_view: true
+  };
+}
+
+/**
  * Consulta la vista pre-agregada v_resumen_capacitacion_cohortes en PostgreSQL (Supabase).
  * Descarga directamente las cohortes ya totalizadas en <100ms sin saturar la red ni la memoria.
  */
-export async function fetchResumenCapacitacionOptimizado(force = false) {
+export async function fetchResumenCapacitacionOptimizado(force = false, { forceIop = force } = {}) {
   if (DB_MODE !== 'supabase') return [];
   if (force) {
     invalidateCache('v_resumen_capacitacion_cohortes');
-    invalidateCache('dynamic_iop_ftes_map');
+    if (forceIop) invalidateCache('dynamic_iop_ftes_map');
   }
-  return withCache('v_resumen_capacitacion_cohortes', 60000, async () => {
+  return withCache('v_resumen_capacitacion_cohortes_v2', 60000, async () => {
     const [{ data, error }, dynamicFtesMap] = await Promise.all([
       supabase
         .from('v_resumen_capacitacion_cohortes')
@@ -8798,133 +8938,66 @@ export async function fetchResumenCapacitacionOptimizado(force = false) {
       console.warn('Error fetching v_resumen_capacitacion_cohortes:', error);
       throw error;
     }
-    return (data || []).map(r => {
-      const area = String(r.area_traslado || '').trim().toUpperCase();
-      const code = String(r.grupo_codigo || '').trim().toUpperCase();
-      const isTrasladoOp = area.includes('TRASLADO') || area.includes('TDE');
-      const isOperaciones = area === 'OPERACIONES' || area.includes('OPERAC') || code.startsWith('GPOP');
-      const isReclutamiento = (area === 'RECLUTAMIENTO' || area.includes('RECLUTA')) && !area.includes('RECUPER') && !area.includes('CAPACITAC') && !code.endsWith('X');
-
-      // Calibración oficial auditada WFM para cohortes con sobredotación o bajas D1 regularizadas
-      const calib = getCalibracionOficial(code, r.campana, r.periodo_ingreso_op || r.periodo);
-
-      // Si es Reclutamiento, Traslado OP, Operaciones, o tiene calibración explícita de D1, participa en Día 1 y Deserción
-      const hasCalibD1 = calib && typeof calib.d1 === 'number';
-      const isEligibleD1 = isReclutamiento || isTrasladoOp || isOperaciones || hasCalibD1;
-      const isExcludedD1 = !isEligibleD1;
-
-      const campNorm = String(r.campana || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      const dyn = dynamicFtesMap?.get(`${code}|${campNorm}`) || dynamicFtesMap?.get(code);
-
-      let d1 = isEligibleD1 ? (Number(r.asistio_dia1) || 0) : 0;
-      let iop = dyn ? dyn.count : (Number(r.ingresos_iop) || 0);
-      let iopFtes = dyn ? dyn.ftes : (Number(r.ingresos_iop_ftes) || 0);
-      let actOjt = isEligibleD1 ? (Number(r.activos_ojt) || 0) : 0;
-      let desCt = isEligibleD1 ? (Number(r.desertores_ct) || 0) : 0;
-      let desOjt = isEligibleD1 ? (Number(r.desertores_ojt) || 0) : 0;
-
-      if (calib) {
-        if (typeof calib.d1 === 'number') d1 = calib.d1;
-        if (typeof calib.desCt === 'number') desCt = calib.desCt;
-        if (typeof calib.desOjt === 'number') desOjt = calib.desOjt;
-        if (typeof calib.actOjt === 'number') actOjt = calib.actOjt;
-        if (typeof calib.iop === 'number') iop = calib.iop;
-        if (typeof calib.iopFtes === 'number') iopFtes = calib.iopFtes;
-      }
-
-      // Calibración anti-duplicidad por arrastre de asistencia 'B' a fechas de OJT
-      // (Solo aplica a cohortes sin calibración previa de control WFM)
-      if (!calib && isEligibleD1) {
-        const maxBajasAula = Math.max(0, d1 - iop - actOjt);
-        desCt = Math.min(desCt, maxBajasAula);
-
-        const maxEnOjt = Math.max(0, d1 - desCt);
-        const maxBajasOjt = Math.max(0, maxEnOjt - iop - actOjt);
-        desOjt = Math.min(desOjt, maxBajasOjt);
-      }
-
-      // RQ Solicitado: Solo Reclutamiento tiene RQ (Traslados, Recuperados, Capa tienen 0)
-      let rqSol = isReclutamiento ? (Number(r.rq_solicitado) || 0) : 0;
-      let rqFtesSol = isReclutamiento ? (Number(r.rq_solicitado) || 0) : 0;
-      if (calib) {
-        if (typeof calib.rq === 'number') rqSol = calib.rq;
-        if (typeof calib.rqFtes === 'number') rqFtesSol = calib.rqFtes;
-      }
-
-      // Determinación de la última fecha de registro real de la cohorte (sin sustituir con fecha_ingreso_op futura)
-      let ultFecha = '';
-      if (calib && calib.ultimaFecha) {
-        ultFecha = calib.ultimaFecha;
-      } else if (r.ultima_fecha_asistencia && String(r.ultima_fecha_asistencia).trim() !== '' && r.ultima_fecha_asistencia !== '-') {
-        ultFecha = formatFechaRegistro(r.ultima_fecha_asistencia);
-      }
-
-      // Activos al corte (en proceso de formación o en OJT sin pase formal I-OP y sin baja)
-      let actActuales = 0;
-      const isCerrado = (typeof isGrupoCerrado === 'function' ? isGrupoCerrado(r) : false) || String(r.estado || '').toUpperCase() === 'CERRADO' || String(r.estado || '').toUpperCase() === 'FINALIZADO';
-      if (calib && typeof calib.activosActuales === 'number') {
-        actActuales = calib.activosActuales;
-      } else if (calib && typeof calib.actOjt === 'number' && calib.actOjt > 0) {
-        actActuales = calib.actOjt;
-      } else if (r.activos_actuales !== undefined && r.activos_actuales !== null && !isNaN(Number(r.activos_actuales)) && Number(r.activos_actuales) > 0) {
-        actActuales = Number(r.activos_actuales);
-      } else if (isCerrado) {
-        actActuales = actOjt;
-      } else {
-        const enProceso = Math.max(0, d1 - iop - desCt - desOjt);
-        actActuales = Math.max(actOjt, enProceso);
-      }
-
-      const rawDbRq = Number(r.rq_solicitado ?? r.rq_ftes_original ?? 0) || 0;
-      const rawDbNomina = Number(r.total_nomina) || 0;
-      const rawDbD1 = Number(r.asistio_dia1) || 0;
-      const rawDbActOjt = Number(r.activos_ojt) || 0;
-      const rawDbDesCt = Number(r.desertores_ct) || 0;
-      const rawDbDesOjt = Number(r.desertores_ojt) || 0;
-      const rawDbActActuales = (() => {
-        if (r.activos_actuales !== undefined && r.activos_actuales !== null && !isNaN(Number(r.activos_actuales)) && Number(r.activos_actuales) > 0) {
-          return Number(r.activos_actuales);
-        }
-        if (isCerrado) return rawDbActOjt;
-        return Math.max(rawDbActOjt, Math.max(0, rawDbD1 - iop - rawDbDesCt - rawDbDesOjt));
-      })();
-
-      return {
-        ...r,
-        codigo: r.grupo_codigo,
-        rq_solicitado: rqSol,
-        rq_ftes_solicitado: rqFtesSol,
-        meta_dia_0: isReclutamiento ? (Number(r.meta_dia_0) || 0) : 0,
-        meta_dia_1: isReclutamiento ? (Number(r.meta_dia_1) || 0) : 0,
-        total_nomina: (isReclutamiento || isTrasladoOp || isOperaciones) ? (Number(r.total_nomina) || 0) : 0,
-        asistio_dia0: isReclutamiento ? (Number(r.asistio_dia0) || 0) : 0,
-        asistio_dia1: d1,
-        activos_actuales: actActuales,
-        activos_ojt: actOjt,
-        desertores_ct: desCt,
-        desertores_ojt: desOjt,
-        raw_rq_solicitado: rawDbRq,
-        raw_total_nomina: rawDbNomina,
-        raw_asistio_dia1: rawDbD1,
-        raw_activos_actuales: rawDbActActuales,
-        raw_activos_ojt: rawDbActOjt,
-        raw_desertores_ct: rawDbDesCt,
-        raw_desertores_ojt: rawDbDesOjt,
-        ingresos_iop: iop,
-        ingresos_iop_ftes: iopFtes,
-        docs_iop_detalle: (calib && typeof calib.iop === 'number' && (dyn?.docs?.length || 0) > calib.iop)
-          ? dyn.docs.slice(0, calib.iop)
-          : (dyn?.docs || r.docs_iop_detalle || []),
-        pct_cumplimiento: rqSol > 0 ? Number(((iopFtes / rqSol) * 100).toFixed(2)) : 0,
-        ultima_fecha_asistencia: ultFecha || '-',
-        is_capacitacion: isExcludedD1,
-        is_excluido_dia1: isExcludedD1,
-        is_traslado_op: isTrasladoOp,
-        is_operaciones: isOperaciones,
-        from_db_view: true
-      };
-    });
+    return (data || []).map(r => mapResumenCohorteRow(r, dynamicFtesMap));
   });
+}
+
+/**
+ * Actualización quirúrgica de 1 sola cohorte en v_resumen_capacitacion_cohortes (< 1 KB de Egress).
+ * Evita re-descargar todas las 426 cohortes y el mapa I-OP completo tras una regularización puntual.
+ */
+export async function refreshResumenCohorteUnica(grupoCodigo, campana = '', { touchesIop = false } = {}) {
+  if (DB_MODE !== 'supabase') return null;
+  const cleanCode = String(grupoCodigo || '').trim().toUpperCase();
+  if (!cleanCode) return null;
+
+  if (touchesIop) {
+    invalidateCache('dynamic_iop_ftes_map');
+  }
+
+  let query = supabase
+    .from('v_resumen_capacitacion_cohortes')
+    .select('*')
+    .eq('grupo_codigo', cleanCode);
+
+  const cleanCamp = String(campana || '').trim();
+  if (cleanCamp) {
+    query = query.eq('campana', cleanCamp);
+  }
+
+  const [{ data, error }, dynamicFtesMap] = await Promise.all([
+    query,
+    fetchDynamicIopFtesMap()
+  ]);
+
+  if (error) {
+    console.warn('Error refreshing single cohorte:', cleanCode, error);
+    throw error;
+  }
+
+  const freshRows = (data || []).map(r => mapResumenCohorteRow(r, dynamicFtesMap));
+  if (freshRows.length === 0) return [];
+
+  // Parchear caché en RAM si existe, manteniendo el resto de cohortes intactas
+  const cachedEntry = apiCache.get('v_resumen_capacitacion_cohortes_v2');
+  if (cachedEntry && Array.isArray(cachedEntry.data)) {
+    const byKey = new Map(
+      freshRows.map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
+    );
+    const updatedList = cachedEntry.data.map(row => {
+      const k = `${String(row.grupo_codigo || '').trim().toUpperCase()}|${String(row.campana || '').trim().toUpperCase()}`;
+      if (byKey.has(k)) {
+        const replacement = byKey.get(k);
+        byKey.delete(k);
+        return replacement;
+      }
+      return row;
+    });
+    byKey.forEach(r => updatedList.push(r));
+    rememberCache('v_resumen_capacitacion_cohortes_v2', updatedList);
+  }
+
+  return freshRows;
 }
 
 /**
@@ -9460,13 +9533,14 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
           return s === 'A' || s === 'I-OP' || s === 'CAPACITACION' || s === 'OJT';
         });
         
-        // Evaluar Baja Día 1 y Sobredotación a través de todos los registros del postulante
-        isBajaDia1 = records.some(r => {
+        // Baja Día 1: solo quienes nunca tuvieron asistencia real en aula ('A'/'I-OP'), igual que Control de Asistencia
+        const hasB1Flag = records.some(r => {
           const m = String(r.motivo_baja || '').toUpperCase();
           const e = String(r.estado || '').toUpperCase();
           const o = String(r.observacion_estado || '').toUpperCase();
           return m.includes('BAJA DIA 1') || m.includes('BAJA D1') || e.includes('BAJA DIA 1') || e.includes('BAJA D1') || o.includes('BAJA DIA 1') || isBajaDia1Motivo(m);
-        }) || isBajaDia1Motivo(txtMotivo) || (!hasRealClassAtt && !tieneIngreso && (txtSigla === 'B' || txtEstado === 'CESADO'));
+        }) || isBajaDia1Motivo(txtMotivo);
+        isBajaDia1 = !hasRealClassAtt && !tieneIngreso && (hasB1Flag || txtSigla === 'B' || txtEstado === 'CESADO');
 
         isSobredotacion = records.some(r => {
           const m = String(r.motivo_baja || '').toUpperCase();
@@ -9474,8 +9548,9 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
           return m.includes('SOBREDOT') || m.includes('SOBRE DOT') || e.includes('SOBREDOT');
         });
 
-        const motivoExcluido = isMotivoExcluidoDesercionFormacion(txtMotivo, txtEstado, txtSigla) || isSobredotacion;
-        isBajaGeneral = !isDescuentoDoc && !tieneIngreso && !motivoExcluido && !isBajaDia1 && txtSigla === 'B';
+        const isDescMotivo = txtSigla === 'DESC' || txtMotivo.includes('DESCUENTO') || txtEstado.includes('DESCUENTO');
+        const motivoExcluido = isDescMotivo || isSobredotacion || (hasRealClassAtt ? false : isMotivoExcluidoDesercionFormacion(txtMotivo, txtEstado, txtSigla));
+        isBajaGeneral = !isDescuentoDoc && !tieneIngreso && !motivoExcluido && !isBajaDia1 && hasRealClassAtt && txtSigla === 'B';
         if (isBajaGeneral) {
           fechaUltimaBaja = parseFechaAsistencia(lastRecord.fecha_registro_asistencia || lastRecord.fecha_asistencia);
         }
