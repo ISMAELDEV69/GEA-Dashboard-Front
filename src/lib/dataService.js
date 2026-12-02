@@ -9343,7 +9343,6 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
 
     for (const n of effectiveCandidates) {
       const doc = norm(n.documento);
-      const isDescuentoDoc = descSet.has(makeDescuentoKey(doc, campana, grupo_codigo));
       const records = asisByDoc.get(doc) || [];
 
       // Tiene I-OP o pase formal a operación con fecha del registro
@@ -9354,6 +9353,20 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
         const st = String(r.estado || '').toUpperCase().trim();
         return st === 'INGRESO A OPERACION' || st === 'I-OP' || st === 'INGRESO';
       });
+
+      const campNormDesc = normalizeCampana(campana);
+      const hasDescInRecords = records.some(r => {
+        const sg = String(r.sigla || r.sigla_asistencia || '').toUpperCase().trim();
+        const st = String(r.estado || '').toUpperCase();
+        const mb = String(r.motivo_baja || '').toUpperCase();
+        return sg === 'DESC' || st === 'DESCUENTO' || mb.includes('DESCUENTO');
+      });
+      const isDescuentoDoc = !iopRecord && (
+        descSet.has(makeDescuentoKey(doc, campana, grupo_codigo)) ||
+        (campNormDesc && descSet.has(`${doc}|${campNormDesc}|${cleanGroupCode(grupo_codigo)}`)) ||
+        (campNormDesc && campNormDesc !== 'SIN CAMPANA' && descSet.has(`${doc}|${campNormDesc}`)) ||
+        hasDescInRecords
+      );
 
       // FTE real: condición del registro I-OP, luego nómina, luego grupo. FULL TIME = 1, PART TIME = 0.5
       const fteWeight = resolveFteWeight(
@@ -9442,6 +9455,10 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
         const txtMotivo = String(lastRecord.motivo_baja || '').toUpperCase();
         const txtSigla = String(lastRecord.sigla || lastRecord.sigla_asistencia || '').toUpperCase().trim();
         const txtObs = String(lastRecord.observacion_estado || '').toUpperCase();
+        const hasRealClassAtt = records.some(r => {
+          const s = String(r.sigla || r.sigla_asistencia || '').toUpperCase().trim();
+          return s === 'A' || s === 'I-OP' || s === 'CAPACITACION' || s === 'OJT';
+        });
         
         // Evaluar Baja Día 1 y Sobredotación a través de todos los registros del postulante
         isBajaDia1 = records.some(r => {
@@ -9449,7 +9466,7 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
           const e = String(r.estado || '').toUpperCase();
           const o = String(r.observacion_estado || '').toUpperCase();
           return m.includes('BAJA DIA 1') || m.includes('BAJA D1') || e.includes('BAJA DIA 1') || e.includes('BAJA D1') || o.includes('BAJA DIA 1') || isBajaDia1Motivo(m);
-        }) || isBajaDia1Motivo(txtMotivo);
+        }) || isBajaDia1Motivo(txtMotivo) || (!hasRealClassAtt && !tieneIngreso && (txtSigla === 'B' || txtEstado === 'CESADO'));
 
         isSobredotacion = records.some(r => {
           const m = String(r.motivo_baja || '').toUpperCase();
@@ -9464,15 +9481,15 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
         }
       }
 
-      // Día 1 oficial: Evalúa asistencia real de los alumnos en aula
+      // Día 1 oficial de Capacitación: Evalúa exclusivamente asistencia real en aula/I-OP (nunca Día 1 de Reclutamiento)
       let dia1Asistio = false;
-      if (groupFormAsisRaw.length > 0 && records.length > 0) {
+      if (records.length > 0) {
         const hasAttendanceInClass = records.some(r => {
           const s = String(r.sigla || r.sigla_asistencia || '').toUpperCase().trim();
-          return s === 'A' || s === 'FJ' || s === 'I-OP' || s === 'CAPACITACION' || s === 'OJT' || (s === 'B' && !isBajaDia1 && !isSobredotacion);
+          return s === 'A' || s === 'I-OP' || s === 'CAPACITACION' || s === 'OJT';
         });
         dia1Asistio = (hasAttendanceInClass || tieneIngreso) && !isBajaDia1 && !isSobredotacion && !isDescuentoDoc;
-      } else if (n.dia_1 === 'ASISTIO' || n.dia_1 === 'SI' || n.dia_1 === 'OK' || tieneIngreso) {
+      } else if (tieneIngreso) {
         dia1Asistio = !isBajaDia1 && !isSobredotacion && !isDescuentoDoc;
       }
 
