@@ -182,7 +182,7 @@ flags_asistencia AS (
     MAX(cb.grupo_tail3) AS grupo_tail3,
     MAX(
       TO_CHAR(COALESCE(dt.fd, DATE '1900-01-01'), 'YYYYMMDD') || CHR(31) ||
-      LPAD(GREATEST(COALESCE(ca.id, 0), 0)::text, 10, '0') || CHR(31) ||
+      COALESCE(ca.id::text, '') || CHR(31) ||
       UPPER(TRIM(COALESCE(ca.sigla::text, ''))) || CHR(31) ||
       UPPER(TRIM(COALESCE(ca.motivo_baja::text, ''))) || CHR(31) ||
       UPPER(TRIM(COALESCE(ca.estado::text, '')))
