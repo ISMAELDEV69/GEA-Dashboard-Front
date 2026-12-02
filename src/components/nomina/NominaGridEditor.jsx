@@ -448,6 +448,25 @@ export default function NominaGridEditor({
     setCandidateSaveFeedback(null)
   }
 
+  const RESUMEN_RELEVANT_KEYS = new Set(['condicion', 'dia_0', 'dia_1', 'estado', 'activo', 'documento', 'grupo_codigo', 'campana', 'modalidad'])
+
+  const notifyNominaMutation = (changedKeys = [], extraCaches = []) => {
+    const affectsResumen = changedKeys.some(k => RESUMEN_RELEVANT_KEYS.has(k))
+    invalidateCache('postulantes')
+    invalidateCache('grupos_dia1')
+    invalidateCache('grupos_con_metas')
+    extraCaches.forEach(prefix => invalidateCache(prefix))
+    if (affectsResumen) {
+      invalidateCache('dynamic_iop_ftes_map')
+      invalidateCache('v_resumen_capacitacion_cohortes')
+      invalidateCache('resumen_cap_')
+      invalidateCache('all_consolidado')
+    }
+    window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+      detail: { grupo_codigo: grupoCodigo, campana, keys: changedKeys, affectsResumen }
+    }))
+  }
+
   const handleSaveCandidate = async (e) => {
     if (e) e.preventDefault()
     if (!candidateToEdit || !canEditRow(candidateToEdit)) return
@@ -576,9 +595,7 @@ export default function NominaGridEditor({
       }
 
       // 5. Invalidar caches
-      invalidateCache('all_consolidado')
-      invalidateCache('all_asistencias_bajas')
-      invalidateCache('resumen_cap_')
+      notifyNominaMutation(oldDoc !== newDoc ? ['documento'] : [], ['all_consolidado', 'all_asistencias_bajas', 'resumen_cap_'])
 
       // 6. Optimistic update
       setData(prev => prev.map(r => r.id === candidateToEdit.id ? { ...r, ...updatePayload } : r))
@@ -660,10 +677,7 @@ export default function NominaGridEditor({
       setRowToDelete(null)
       
       // Invalidate cache across all dashboards
-      invalidateCache('all_consolidado')
-      invalidateCache('all_asistencias_bajas')
-      invalidateCache('resumen_cap_')
-      invalidateCache('grupos_con_metas')
+      notifyNominaMutation(['activo', 'estado'], ['all_consolidado', 'all_asistencias_bajas', 'resumen_cap_'])
 
       if (onSaveComplete) onSaveComplete()
       setTimeout(() => setDeleteFeedback(null), 5000)
@@ -927,10 +941,7 @@ export default function NominaGridEditor({
       }
 
       // Invalidar cachés locales y notificar al estado global
-      invalidateCache('postulantes')
-      invalidateCache('grupos_dia1')
-      invalidateCache('grupos_con_metas')
-      window.dispatchEvent(new CustomEvent('gea-data-mutation', { detail: { grupo_codigo: grupoCodigo, campana } }))
+      notifyNominaMutation(Object.keys(rowUpdates))
 
       // Sincronizar estado local con los valores sanitizados (ej. fecha formateada a ISO y edad calculada)
       setData(prev => prev.map(r => r.id === rowId ? { ...r, ...rowUpdates } : r))
@@ -1114,10 +1125,7 @@ export default function NominaGridEditor({
       }
 
       // Invalidar cachés locales y notificar al estado global
-      invalidateCache('postulantes')
-      invalidateCache('grupos_dia1')
-      invalidateCache('grupos_con_metas')
-      window.dispatchEvent(new CustomEvent('gea-data-mutation', { detail: { grupo_codigo: grupoCodigo, campana } }))
+      notifyNominaMutation([colKey])
 
       setSavingStatus('saved')
       setTimeout(() => setSavingStatus('idle'), 2500)

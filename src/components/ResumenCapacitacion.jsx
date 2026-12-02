@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import SemicircleGauge from './dashboard/SemicircleGauge';
+import ResumenEvolutivoView from './dashboard/ResumenEvolutivoView';
+import ResumenRankingFormadoresView from './dashboard/ResumenRankingFormadoresView';
 import { supabase } from '../lib/supabase';
 import { 
   fetchResumenCapacitacionOptimizado,
@@ -525,7 +527,8 @@ export default function ResumenCapacitacion({
   grupos = [],
   campanasMetas = [],
   postulantes = [],
-  asistencias = []
+  asistencias = [],
+  formadores = []
 }) {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -539,7 +542,12 @@ export default function ResumenCapacitacion({
   const [selectedActivosModal, setSelectedActivosModal] = useState(null);
 
   // Estados visuales de interfaz
-  const [activeTab, setActiveTab] = useState('DASHBOARD'); // 'DASHBOARD' | 'MATRIZ_TABLA'
+  const [activeTab, setActiveTab] = useState('DASHBOARD'); // 'DASHBOARD' | 'EVOLUTIVO' | 'RANKING_FORMADORES' | 'MATRIZ_TABLA'
+  const [periodAxis, setPeriodAxis] = useState('CAP'); // 'CAP' | 'INGRESO'
+  const [includeHistoric, setIncludeHistoric] = useState(true);
+  const periodSeriesOutRef = useRef([]);
+  const desercionTableOutRef = useRef([]);
+  const heatmapExportOutRef = useRef(null);
   const [rankingTab, setRankingTab] = useState('DOTACION_SEG'); // 'DOTACION_SEG' | 'DESERCION_SEG' | 'DOTACION_FOR' | 'DESERCION_FOR'
   const [rankingFormadorFilter, setRankingFormadorFilter] = useState('Todas');
   const [searchQuery, setSearchQuery] = useState('');
@@ -673,11 +681,22 @@ export default function ResumenCapacitacion({
     loadData(false);
   }, [loadData, grupos.length, campanasMetas.length, postulantes.length, asistencias.length]);
 
-  // Escuchar refresco global
+  // Escuchar refresco global y mutaciones relevantes (ej. cambio de condición laboral en Nómina)
   useEffect(() => {
+    let mutationTimer = null;
     const handleRefresh = () => loadData(true);
+    const handleMutation = (e) => {
+      if (e?.detail?.affectsResumen === false) return;
+      clearTimeout(mutationTimer);
+      mutationTimer = setTimeout(() => loadData(true), 450);
+    };
     window.addEventListener('gea-global-refresh', handleRefresh);
-    return () => window.removeEventListener('gea-global-refresh', handleRefresh);
+    window.addEventListener('gea-data-mutation', handleMutation);
+    return () => {
+      clearTimeout(mutationTimer);
+      window.removeEventListener('gea-global-refresh', handleRefresh);
+      window.removeEventListener('gea-data-mutation', handleMutation);
+    };
   }, [loadData]);
 
   // Mapa de fecha real de último registro de asistencia por cohorte y campaña
@@ -1057,6 +1076,59 @@ export default function ResumenCapacitacion({
       return true;
     });
   }, [data, filters, searchQuery, showAllPeriodos]);
+
+  // Base sin restricción de MIN_PERIODO_CORTE para vistas Evolutivo y Ranking Formadores (cubre desde 202607)
+  const evolutiveBaseData = useMemo(() => {
+    const isCampanaFiltered = !isFilterAll(filters.campana);
+
+    return data.filter(d => {
+      if (d.is_cancelado) return false;
+      const stNorm = norm(d.estado);
+      const areaNorm = norm(d.area_traslado);
+      if (stNorm.includes('CANCEL') || stNorm.includes('ANULAD') || stNorm.includes('INACT')) return false;
+      if (areaNorm.includes('CANCEL') || areaNorm.includes('ANULAD')) return false;
+
+      if (!isFilterAll(filters.semana)) {
+        const semNorm = normSem(d.semana);
+        if (!filters.semana.some((s) => normSem(s) === semNorm)) return false;
+      }
+      const segNorm = normalizeSegmento(d.segmento, d.campana);
+      if (!isFilterAll(filters.segmento) && !filters.segmento.some((s) => norm(segNorm) === norm(s))) return false;
+      if (!isFilterAll(filters.modalidad) && !filters.modalidad.includes(normModalidad(d.modalidad))) return false;
+
+      if (!isFilterAll(filters.estado)) {
+        const wantsActivo = filters.estado.some((e) => ['EN CURSO', 'ACTIVO'].includes(norm(e)));
+        const wantsCerrado = filters.estado.some((e) => norm(e) === 'CERRADO');
+        const wantsProyectado = filters.estado.some((e) => norm(e).includes('PROYEC') || norm(e).includes('PLANIF'));
+        const isAct = isGrupoActivo(d);
+        const isCer = isGrupoCerrado(d);
+        const isProy = isCampanaProyectada(d);
+        let matchesEstado = false;
+        if (wantsActivo && isAct) matchesEstado = true;
+        if (wantsCerrado && isCer) matchesEstado = true;
+        if (wantsProyectado && isProy) matchesEstado = true;
+        if (!matchesEstado && !filters.estado.some((e) => norm(d.estado) === norm(e))) return false;
+      } else {
+        if (!isGrupoActivo(d) && !isGrupoCerrado(d) && !isCampanaProyectada(d)) return false;
+      }
+
+      if (isCampanaFiltered && !filters.campana.some((c) => norm(c) === norm(d.campana))) return false;
+      if (!isFilterAll(filters.grupo)) {
+        const grupoNorm = norm(d.grupo_codigo || d.codigo);
+        if (!filters.grupo.some((g) => grupoNorm === norm(g))) return false;
+      }
+      if (searchQuery) {
+        const q = searchQuery.trim().toLowerCase();
+        const matchDoc = String(d.grupo_codigo || '').toLowerCase().includes(q) ||
+          String(d.campana || '').toLowerCase().includes(q) ||
+          String(d.formador || '').toLowerCase().includes(q) ||
+          String(d.estado || '').toLowerCase().includes(q) ||
+          String(segNorm).toLowerCase().includes(q);
+        if (!matchDoc) return false;
+      }
+      return true;
+    });
+  }, [data, filters, searchQuery]);
 
   // Totales Scorecard
   // Totales Scorecard
@@ -1758,8 +1830,64 @@ export default function ResumenCapacitacion({
     return list;
   }, [rankingTab, segmentData, formadoresRankingList, rankingFormadorFilter]);
 
-  // Exportar matriz a Excel
+  // Exportar según la pestaña activa
   const handleExport = () => {
+    const today = new Date().toISOString().slice(0, 10);
+
+    if (activeTab === 'EVOLUTIVO') {
+      const series = periodSeriesOutRef.current || [];
+      const tableRows = desercionTableOutRef.current || [];
+      if (tableRows.length > 0) {
+        const exportDes = tableRows.map(r => ({
+          'Campaña': r.campana,
+          ...(r.gpe ? { 'Grupo / GPE': r.gpe, 'Periodo': r.periodo } : {}),
+          'Base Día 1': r.dia1,
+          'Desertores Teórica (CT)': r.desCt,
+          'Desertores OJT': r.desOjt,
+          'Total Desertores': r.desertores,
+          '% Deserción Teórica': `${r.pctCT.toFixed(2)}%`,
+          '% Deserción OJT': `${r.pctOJT.toFixed(2)}%`,
+          '% Deserción Global': `${r.pctGlobal.toFixed(2)}%`,
+        }));
+        exportToExcel(exportDes, `Evolutivo_Desercion_${today}.xlsx`, 'Tipos Desercion');
+      } else if (series.length > 0) {
+        exportToExcel(series.map(s => ({
+          'Periodo': s.periodo,
+          'RQ FTE': s.rq,
+          'I-OP FTE': s.iopFtes,
+          '% Dotación': `${s.pctDotacion}%`,
+          'Base Día 1': s.dia1,
+          'Desertores CT': s.desCt,
+          'Desertores OJT': s.desOjt,
+          '% Deserción Global': `${s.pctDesercion}%`,
+          '% Deserción CT': `${s.pctDesercionCT}%`,
+          '% Deserción OJT': `${s.pctDesercionOJT}%`,
+        })), `Evolutivo_Periodos_${today}.xlsx`, 'Evolutivo');
+      }
+      return;
+    }
+
+    if (activeTab === 'RANKING_FORMADORES') {
+      const hm = heatmapExportOutRef.current;
+      if (hm && hm.rows && hm.rows.length > 0) {
+        const exportHm = hm.rows.map(r => {
+          const obj = {
+            'Formador': r.nombre,
+            'Estado': r.estadoFormador,
+            'Aulas': r.grupos,
+          };
+          hm.availablePeriods.forEach(p => {
+            const v = r.periodCells[p];
+            obj[p] = v !== null && v !== undefined ? `${v.toFixed(2)}%` : '—';
+          });
+          obj['Total'] = r.totalMetric !== null && r.totalMetric !== undefined ? `${r.totalMetric.toFixed(2)}%` : '—';
+          return obj;
+        });
+        exportToExcel(exportHm, `Ranking_Formadores_${hm.heatmapMetric}_${today}.xlsx`, 'Ranking Formadores');
+      }
+      return;
+    }
+
     if (filteredData.length === 0) return;
     const isMatrixExport = activeTab === 'MATRIZ_TABLA';
     const exportRows = filteredData.map(d => {
@@ -1796,7 +1924,7 @@ export default function ResumenCapacitacion({
         '% Cumplimiento RQ': pctCumpl
       };
     });
-    exportToExcel(exportRows, `Resumen_Dotacion_Ejecutivo_${new Date().toISOString().slice(0, 10)}.xlsx`, 'Resumen Dotacion');
+    exportToExcel(exportRows, `Resumen_Dotacion_Ejecutivo_${today}.xlsx`, 'Resumen Dotacion');
   };
 
   return (
@@ -1823,23 +1951,47 @@ export default function ResumenCapacitacion({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/80 p-1 backdrop-blur-sm">
+          <div className="flex items-center flex-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/80 p-1 backdrop-blur-sm gap-0.5">
             <button
               type="button"
               onClick={() => setActiveTab('DASHBOARD')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'DASHBOARD'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 shadow-[0_0_12px_rgba(34,211,238,0.12)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
               }`}
             >
               <PieIcon className="w-3.5 h-3.5" />
-              Dashboard
+              Resumen
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('EVOLUTIVO')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'EVOLUTIVO'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 shadow-[0_0_12px_rgba(34,211,238,0.12)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              Evolutivo
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('RANKING_FORMADORES')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeTab === 'RANKING_FORMADORES'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 shadow-[0_0_12px_rgba(34,211,238,0.12)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" />
+              Ranking Formadores
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('MATRIZ_TABLA')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 activeTab === 'MATRIZ_TABLA'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 shadow-[0_0_12px_rgba(34,211,238,0.12)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
@@ -2558,6 +2710,34 @@ export default function ResumenCapacitacion({
               </div>
             </div>
         </>
+      ) : activeTab === 'EVOLUTIVO' ? (
+        /* ═══════════════════════════════════════════════════════════════════ */
+        /* PESTAÑA: EVOLUTIVO - PERIODO                                        */
+        /* ═══════════════════════════════════════════════════════════════════ */
+        <ResumenEvolutivoView
+          data={evolutiveBaseData}
+          filters={filters}
+          getGrupoRq={getGrupoRq}
+          periodAxis={periodAxis}
+          onChangePeriodAxis={setPeriodAxis}
+          includeHistoric={includeHistoric}
+          onToggleHistoric={setIncludeHistoric}
+          periodSeriesOutRef={periodSeriesOutRef}
+          desercionTableOutRef={desercionTableOutRef}
+        />
+      ) : activeTab === 'RANKING_FORMADORES' ? (
+        /* ═══════════════════════════════════════════════════════════════════ */
+        /* PESTAÑA: RANKING FORMADORES & EVOLUTIVO HEATMAP                     */
+        /* ═══════════════════════════════════════════════════════════════════ */
+        <ResumenRankingFormadoresView
+          data={evolutiveBaseData}
+          formadores={formadores}
+          getGrupoRq={getGrupoRq}
+          periodAxis={periodAxis}
+          includeHistoric={includeHistoric}
+          onToggleHistoric={setIncludeHistoric}
+          heatmapExportOutRef={heatmapExportOutRef}
+        />
       ) : (
         /* ═══════════════════════════════════════════════════════════════════ */
         /* PESTAÑA: MATRIZ DETALLADA POR GRUPO / COHORTE                       */

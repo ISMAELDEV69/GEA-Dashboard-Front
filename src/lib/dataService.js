@@ -1893,6 +1893,7 @@ export function subscribeOperationalData(onChange) {
     await invalidateCache('grupos_con_metas');
     await invalidateCache('resumen_cap_');
     await invalidateCache('v_resumen_capacitacion_cohortes');
+    await invalidateCache('dynamic_iop_ftes_map');
     await invalidateCache('postulantes_');
     await invalidateCache('campanas_list');
     await invalidateCache('sedes_list');
@@ -8626,20 +8627,77 @@ export function getCalibracionOficial(code, campana, periodo) {
  */
 export async function fetchDynamicIopFtesMap() {
   if (DB_MODE !== 'supabase') return new Map();
-  return withCache('dynamic_iop_ftes_map', 60000, async () => {
+  return withCache('dynamic_iop_ftes_map', 300000, async () => {
     try {
       const normC = s => String(s || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const detectIsPartTime = (val) => {
+        const s = String(val || '').toUpperCase().trim();
+        if (!s) return null;
+        if (s.includes('FULL') || s.includes('COMPLETO') || s === 'FT') return false;
+        if (s.includes('PART') || s.includes('MEDIO') || s === 'PT') return true;
+        return null;
+      };
 
-      const [{ data: asis }, { data: noms }, { data: caps }] = await Promise.all([
-        supabase.from('consolidado_asistencias').select('documento, codigo_grupo, grupo, condicion_laboral, campana').eq('sigla', 'I-OP'),
-        supabase.from('nominas').select('documento, condicion'),
-        supabase.from('capacidad_rys').select('codigo, condicion, modalidad, campana')
+      const fetchAllIopAsis = async () => {
+        const rows = [];
+        const step = 5000;
+        for (let from = 0; ; from += step) {
+          const { data, error } = await supabase
+            .from('consolidado_asistencias')
+            .select('documento, codigo_grupo, grupo, condicion_laboral, campana')
+            .eq('sigla', 'I-OP')
+            .range(from, from + step - 1);
+          if (error) throw error;
+          if (!data || data.length === 0) break;
+          rows.push(...data);
+          if (data.length < step) break;
+        }
+        return rows;
+      };
+
+      const [asis, { data: caps }] = await Promise.all([
+        fetchAllIopAsis(),
+        supabase.from('capacidad_rys').select('codigo, condicion, modalidad, campana').range(0, 4999)
       ]);
 
-      const nomCondMap = new Map();
-      (noms || []).forEach(n => {
+      // Consultar nóminas solo para los DNIs con pase I-OP (evita límite de 10k filas y reduce Egress)
+      const uniqueDocs = [...new Set((asis || []).map(a => String(a.documento || '').trim()).filter(Boolean))];
+      const nomChunks = [];
+      for (let i = 0; i < uniqueDocs.length; i += 400) {
+        nomChunks.push(uniqueDocs.slice(i, i + 400));
+      }
+      const nomResponses = await Promise.all(
+        nomChunks.map(chunk =>
+          supabase
+            .from('nominas')
+            .select('documento, grupo_codigo, campana, condicion, activo, estado, updated_at, created_at')
+            .in('documento', chunk)
+        )
+      );
+      const noms = nomResponses.flatMap(r => r.data || []);
+
+      // Priorizar filas activas (no DESASIGNADO) y más recientes para evitar sobrescrituras entre postulaciones
+      noms.sort((a, b) => {
+        const activeA = a.activo !== false && String(a.estado || '').toUpperCase() !== 'DESASIGNADO' ? 1 : 0;
+        const activeB = b.activo !== false && String(b.estado || '').toUpperCase() !== 'DESASIGNADO' ? 1 : 0;
+        if (activeA !== activeB) return activeA - activeB;
+        const tsA = Date.parse(a.updated_at || a.created_at || '') || 0;
+        const tsB = Date.parse(b.updated_at || b.created_at || '') || 0;
+        return tsA - tsB;
+      });
+
+      const nomByGroupCampDoc = new Map();
+      const nomByGroupDoc = new Map();
+      const nomByDocOnly = new Map();
+      noms.forEach(n => {
         const doc = String(n.documento || '').trim();
-        if (doc) nomCondMap.set(doc, String(n.condicion || '').toUpperCase());
+        const grp = String(n.grupo_codigo || '').trim().toUpperCase();
+        const camp = normC(n.campana);
+        const cond = String(n.condicion || '').toUpperCase().trim();
+        if (!doc || !cond) return;
+        if (grp && camp) nomByGroupCampDoc.set(`${grp}|${camp}|${doc}`, cond);
+        if (grp) nomByGroupDoc.set(`${grp}|${doc}`, cond);
+        nomByDocOnly.set(doc, cond);
       });
 
       const capCondMap = new Map();
@@ -8668,26 +8726,22 @@ export async function fetchDynamicIopFtesMap() {
         if (seen.has(key)) return;
         seen.add(key);
 
+        // Jerarquía de condición laboral (siempre acotada primero a la cohorte exacta):
+        // 1. Nómina de esa cohorte exacta (grupo+campaña+doc o grupo+doc)
+        // 2. Registro individual de asistencia I-OP
+        // 3. Condición general de la escuela en capacidad_rys
+        // 4. Último recurso: otra nómina histórica del mismo DNI
+        const nomExactCond = nomByGroupCampDoc.get(`${rawG}|${camp}|${doc}`) || nomByGroupDoc.get(`${rawG}|${doc}`) || '';
         const asisCond = String(a.condicion_laboral || '').toUpperCase().trim();
-        const nomCond = String(nomCondMap.get(doc) || '').toUpperCase().trim();
         const capCond = String(capCondMap.get(`${rawG}|${camp}`) || capCondMap.get(rawG) || '').toUpperCase().trim();
+        const nomFallbackCond = nomByDocOnly.get(doc) || '';
 
-        // Jerarquía de condición laboral:
-        // 1. Nómina individual del asesor (prevalece si el usuario actualizó a FULL TIME o PART TIME)
-        // 2. Registro individual de asistencia
-        // 3. Condición general de la escuela en capacidad_rys (fallback)
-        let isPt = false;
-        if (nomCond.includes('FULL') || nomCond.includes('COMPLETO') || nomCond === 'FT') {
-          isPt = false;
-        } else if (nomCond.includes('PART') || nomCond.includes('MEDIO') || nomCond === 'PT') {
-          isPt = true;
-        } else if (asisCond.includes('FULL') || asisCond.includes('COMPLETO') || asisCond === 'FT') {
-          isPt = false;
-        } else if (asisCond.includes('PART') || asisCond.includes('MEDIO') || asisCond === 'PT') {
-          isPt = true;
-        } else if (capCond.includes('PART') || capCond.includes('MEDIO') || capCond === 'PT') {
-          isPt = true;
+        let isPt = null;
+        for (const candidate of [nomExactCond, asisCond, capCond, nomFallbackCond]) {
+          isPt = detectIsPartTime(candidate);
+          if (isPt !== null) break;
         }
+        isPt = Boolean(isPt);
 
         const weight = isPt ? 0.5 : 1.0;
 
