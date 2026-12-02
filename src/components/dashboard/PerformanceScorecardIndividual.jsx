@@ -59,10 +59,11 @@ function PerformanceScorecardIndividual({
   formadores = [],
   grupos = [],
   userProfile = null,
+  currentRole = null,
   attendanceIndexes = null
 }) {
   // ── Detección de Rol y Seguridad de Auto-Consulta ───────────────────────
-  const userRole = String(userProfile?.rol || userProfile?.role || '').toLowerCase()
+  const userRole = String(currentRole || userProfile?.rol || userProfile?.role || '').toLowerCase()
   const isRecruiterUser = userRole === 'reclutador'
   const isTrainerUser = userRole === 'formador'
   const isSelfLocked = isRecruiterUser || isTrainerUser
@@ -91,6 +92,10 @@ function PerformanceScorecardIndividual({
   // - Si solo puede ver Formadores → empieza en FORMADOR
   // - En cualquier otro caso → empieza en RECLUTADOR
   const [activeRole, setActiveRole] = useState(!canSeeReclutadores ? 'FORMADOR' : 'RECLUTADOR')
+  useEffect(() => {
+    if (activeRole === 'RECLUTADOR' && !canSeeReclutadores && canSeeFormadores) setActiveRole('FORMADOR')
+    if (activeRole === 'FORMADOR' && !canSeeFormadores && canSeeReclutadores) setActiveRole('RECLUTADOR')
+  }, [activeRole, canSeeReclutadores, canSeeFormadores])
   const [filterPeriodo, setFilterPeriodo] = useState('Todos')
   const [filterSegmento, setFilterSegmento] = useState('Todos Segmentos')
   const [filterCampana, setFilterCampana] = useState('Todas Campañas')
@@ -836,7 +841,7 @@ function PerformanceScorecardIndividual({
       </div>
 
       {activeRole === 'RECLUTADOR' ? (
-        <KpiReclutadoresDashboard userProfile={userProfile} />
+        <KpiReclutadoresDashboard userProfile={userProfile} currentRole={userRole} />
       ) : (
         <KpiFormadoresDashboard
           postulantes={postulantes}

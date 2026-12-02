@@ -605,8 +605,8 @@ function FlowArrow() {
   )
 }
 
-function KpiReclutadoresDashboard({ userProfile = null }) {
-  const userRole = String(userProfile?.rol || userProfile?.role || '').toLowerCase()
+function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
+  const userRole = String(currentRole || userProfile?.rol || userProfile?.role || '').toLowerCase()
   const isLocked = userRole === 'reclutador'
   const canSeeRanking = [
     'admin',
@@ -616,6 +616,7 @@ function KpiReclutadoresDashboard({ userProfile = null }) {
     'coordinador_capacitacion',
     'jefe_capacitacion',
   ].includes(userRole)
+  const canSeeMaquetaBonos = ['admin', 'coordinador_rys', 'jefe_rys'].includes(userRole)
 
   const [rows, setRows] = useState([])
   const [nominas, setNominas] = useState([])
@@ -633,6 +634,10 @@ function KpiReclutadoresDashboard({ userProfile = null }) {
   const [responsable, setResponsable] = useState([])
   const [selectedGrupo, setSelectedGrupo] = useState(null)
   const [vista, setVista] = useState('resumen')
+  useEffect(() => {
+    if (vista === 'maqueta_bonos' && !canSeeMaquetaBonos) setVista('resumen')
+    if (vista === 'ranking' && !canSeeRanking) setVista('resumen')
+  }, [vista, canSeeMaquetaBonos, canSeeRanking])
   const theme = useAppPresentation()
 
   const hasLoadedRef = useRef(false)
@@ -1017,7 +1022,7 @@ function KpiReclutadoresDashboard({ userProfile = null }) {
         {[
           { id: 'resumen', label: 'Resumen' },
           ...(canSeeRanking ? [{ id: 'ranking', label: 'Ranking' }] : []),
-          { id: 'maqueta_bonos', label: 'Maqueta & Bonos' },
+          ...(canSeeMaquetaBonos ? [{ id: 'maqueta_bonos', label: 'Maqueta & Bonos' }] : []),
         ].map((tab) => (
           <button
             key={tab.id}
@@ -1262,7 +1267,7 @@ function KpiReclutadoresDashboard({ userProfile = null }) {
         </>
       )}
 
-      {vista === 'maqueta_bonos' && (
+      {canSeeMaquetaBonos && vista === 'maqueta_bonos' && (
         <MaquetaBonosReclutadores
           kpiRows={rows}
           userProfile={userProfile}

@@ -720,6 +720,7 @@ export default function App() {
                             formadores={formadores}
                             grupos={grupos}
                             userProfile={effectiveProfile}
+                            currentRole={currentRole}
                           />
                         )}
                       </KeepAliveView>
