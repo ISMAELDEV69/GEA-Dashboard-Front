@@ -8,6 +8,7 @@ import {
   FileSpreadsheet, Layers, Clock, ShieldCheck
 } from 'lucide-react'
 import ConciliacionVariablesOperacion from '../components/dashboard/ConciliacionVariablesOperacion'
+import { CONDICIONES_LABORALES, etiquetaCondicionLaboral } from '../lib/condicionesLaborales'
 import {
   fetchConfigPagosGrupo,
   upsertConfigPagoGrupo,
@@ -724,8 +725,9 @@ function ConfigGrupoForm({ gruposCapacidad = [], configsExistentes = [], onSaved
               onChange={e => handleFieldChange('condicionLaboral', e.target.value)}
               className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
             >
-              <option value="FULL TIME">FULL TIME</option>
-              <option value="PART TIME">PART TIME</option>
+              {CONDICIONES_LABORALES.map(condicion => (
+                <option key={condicion} value={condicion}>{etiquetaCondicionLaboral(condicion)}</option>
+              ))}
             </select>
           </div>
 

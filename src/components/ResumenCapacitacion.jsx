@@ -410,7 +410,7 @@ function KpiCard({
 function formatFteShort(n) {
   if (n == null || Number.isNaN(Number(n))) return '0';
   const v = Number(n);
-  return v % 1 === 0 ? String(v) : v.toFixed(1).replace('.', ',');
+  return v.toLocaleString('es-PE', { useGrouping: false, maximumFractionDigits: 2 });
 }
 
 // Validación rigurosa de formador asignado real (descarta nulos, vacíos, guiones y cualquier variante de "Sin Asignar")
@@ -1524,7 +1524,7 @@ export default function ResumenCapacitacion({
   const kpiAlertas = useMemo(() => {
     const metaRq = kpis.rq_solicitado || 0;
 
-    // Siempre FTEs reales de I-OP (FULL TIME=1, PART TIME=0.5).
+    // Siempre FTEs reales de I-OP.
     // La proyección a cierre de mes vive en el KPI 4 (run-rate).
     // Filtrar solo por periodo (mes abierto) NO debe inflar la brecha con ritmo×30.
     const iopFtesEvaluado = Number(
@@ -1532,8 +1532,8 @@ export default function ResumenCapacitacion({
     ) || 0;
     
     // Brecha de FTEs en Riesgo frente a la Meta solicitada (FTEs vs FTEs)
-    const brechaFtes = Math.max(0, Number((metaRq - iopFtesEvaluado).toFixed(1)));
-    const superavitFtes = Math.max(0, Number((iopFtesEvaluado - metaRq).toFixed(1)));
+    const brechaFtes = Math.max(0, Number((metaRq - iopFtesEvaluado).toFixed(2)));
+    const superavitFtes = Math.max(0, Number((iopFtesEvaluado - metaRq).toFixed(2)));
     const pctCumplimiento = metaRq > 0 ? (iopFtesEvaluado / metaRq) * 100 : (iopFtesEvaluado > 0 ? 100 : 100);
     const hasBrecha = brechaFtes > 0.05;
 
@@ -1665,7 +1665,7 @@ export default function ResumenCapacitacion({
     // Faltas (FI/FJ) y Baja Día 1 (reclutamiento) no entran.
     const pctDesercionCT = d1 > 0 ? (desertoresCt / d1) * 100 : 0;
 
-    // 3. Dotación FTEs reales: cada I-OP FULL TIME = 1.0, PART TIME = 0.5.
+    // 3. Dotación en FTEs reales según la condición laboral de cada I-OP.
     // No usar proyección de cierre ni reconstruir desde % redondeado (eso fabricaba decimales como 391,4).
     const pctDotacion = rq > 0 ? (iopFtes / rq) * 100 : (iopFtes > 0 ? 100 : 0);
 
@@ -1682,11 +1682,11 @@ export default function ResumenCapacitacion({
 
     const formatFte = (n) => {
       const num = Number(n) || 0;
-      return num % 1 === 0 ? num.toLocaleString('es-PE') : num.toFixed(1).replace('.', ',');
+      return num.toLocaleString('es-PE', { maximumFractionDigits: 2 });
     };
 
-    const brechaFtes = Math.max(0, Number((rq - iopFtes).toFixed(1)));
-    const superavitFtes = Math.max(0, Number((iopFtes - rq).toFixed(1)));
+    const brechaFtes = Math.max(0, Number((rq - iopFtes).toFixed(2)));
+    const superavitFtes = Math.max(0, Number((iopFtes - rq).toFixed(2)));
 
     return {
       desercionGlobal: {
@@ -2926,7 +2926,7 @@ export default function ResumenCapacitacion({
                       <td className="py-2.5 px-2 text-right font-mono text-amber-400 font-black">{d.ingresos_iop}</td>
                       <td className="py-2.5 px-2 text-right font-mono text-emerald-400 font-black">
                         {d.ingresos_iop_ftes !== undefined && d.ingresos_iop_ftes !== null
-                          ? (Number.isInteger(d.ingresos_iop_ftes) ? `${d.ingresos_iop_ftes}.0` : d.ingresos_iop_ftes.toFixed(1))
+                          ? d.ingresos_iop_ftes.toFixed(2).replace(/0$/, '')
                           : (d.ingresos_iop ? `${d.ingresos_iop}.0` : '0.0')}
                       </td>
                     </tr>

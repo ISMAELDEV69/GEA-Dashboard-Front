@@ -1262,7 +1262,7 @@ export function buildResumenMensualCapacitacion(
         return st === 'INGRESO A OPERACION' || st === 'I-OP' || st === 'INGRESO'
       })
 
-      // FTE real: condición del I-OP, luego nómina, luego grupo. FULL TIME = 1, PART TIME = 0.5
+      // FTE real: condición del I-OP, luego nómina, luego grupo.
       const fteWeight = resolveFteWeight(
         iopRecord?.condicion_laboral,
         iopRecord?.condicion,

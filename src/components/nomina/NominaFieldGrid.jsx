@@ -9,6 +9,7 @@ export default function NominaFieldGrid({
   Controller,
   CatalogField,
   catalogProps = {},
+  values = {},
 }) {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -46,10 +47,13 @@ export default function NominaFieldGrid({
         if (meta.type === 'select') {
           return (
             <div key={key}>
-              <label className="form-label">{meta.label}</label>
-              <select {...register(key)} className="form-input">
+              <label className="form-label" htmlFor={`nf-${key}`}>{meta.label}</label>
+              <select {...register(key)} id={`nf-${key}`} className="form-input">
                 <option value="">—</option>
-                {meta.options.map(o => <option key={o} value={o}>{o}</option>)}
+                {values[key] && !meta.options.includes(values[key]) && (
+                  <option value={values[key]}>{values[key]}</option>
+                )}
+                {meta.options.map(o => <option key={o} value={o}>{meta.optionLabel?.(o) ?? o}</option>)}
               </select>
               {errors[key] && <p className="form-error">{errors[key].message}</p>}
             </div>

@@ -144,6 +144,7 @@ BEGIN
       CASE
         WHEN i.documento IS NOT NULL THEN
           CASE
+            WHEN COALESCE(NULLIF(i.condicion, ''), n.condicion) ~ '^MIN[[:space:]-]*FULL+([[:space:]]*[(]6 HORAS[)])?$' THEN 0.75
             WHEN COALESCE(NULLIF(i.condicion, ''), n.condicion) LIKE '%PART%' THEN 0.5
             ELSE 1.0
           END

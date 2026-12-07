@@ -1413,6 +1413,7 @@ export default function NominaForm({
                       <p className="text-xs font-bold text-gray-500 dark:text-slate-400 mb-3 uppercase tracking-wider">Pipeline capacitación</p>
                       <NominaFieldGrid
                         fields={['modalidad', 'condicion', 'horario_gestion', 'descanso', 'envio_dni', 'test_psicologico', 'validacion_pc', 'evaluacion_dia_0', 'fecha_inicio_capacitacion', 'fecha_fin_capacitacion', 'fecha_conexion_ojt', 'fecha_conexion_op', 'pago_capacitacion']}
+                        values={{ condicion: watch('condicion') }}
                         register={register}
                         errors={errors}
                       />

@@ -22,6 +22,7 @@ import { asistenciaRecordsFromNominaRow, extractGruposFromRows } from './sheetIm
 import { atribuirBaja } from './flujoOperativo.js'
 import { analyzeDia1CorteRecords, isBajaDia1Motivo, isMotivoExcluidoDesercionFormacion } from './bajaDia1Rules.js'
 import { parseCapacidadRysCsv } from './capacidadRysSchema.js'
+import { esMinfull, MINFULL_FTE } from './condicionesLaborales.js'
 import {
   getFromStorage,
   saveToStorage,
@@ -4793,11 +4794,12 @@ export function isAsistioStr(val) {
   return s === 'ASISTIO' || s === 'ASISTIÓ' || s === 'A' || s === 'SI' || s === 'PRESENTE' || s === 'AGREGADO' || s === 'RECUPERADO';
 }
 
-/** FULL TIME = 1.0 FTE, PART TIME = 0.5 FTE. Toma la primera condición informada. */
+/** Toma la primera condición informada: FULL TIME = 1, PART TIME = 0.5, MINFULL = 0.75. */
 export function resolveFteWeight(...sources) {
   for (const raw of sources) {
     const s = String(raw || '').toUpperCase().trim();
     if (!s) continue;
+    if (esMinfull(s)) return MINFULL_FTE;
     if (s.includes('PART')) return 0.5;
     return 1.0;
   }
@@ -8633,6 +8635,7 @@ export function getCalibracionOficial(code, campana, periodo) {
  * Regla de negocio universal:
  * - PART TIME = 0.5 FTE
  * - FULL TIME = 1.0 FTE
+ * - MINFULL = 0.75 FTE
  * Cruza los pases I-OP reales de consolidado_asistencias con la condición laboral de nóminas y consolidado.
  */
 export async function fetchDynamicIopFtesMap() {
@@ -8640,11 +8643,11 @@ export async function fetchDynamicIopFtesMap() {
   return withCache('dynamic_iop_ftes_map', 300000, async () => {
     try {
       const normC = s => String(s || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      const detectIsPartTime = (val) => {
+      const detectCondicion = (val) => {
         const s = String(val || '').toUpperCase().trim();
-        if (!s) return null;
-        if (s.includes('FULL') || s.includes('COMPLETO') || s === 'FT') return false;
-        if (s.includes('PART') || s.includes('MEDIO') || s === 'PT') return true;
+        if (esMinfull(s)) return 'MINFULL';
+        if (s.includes('FULL') || s.includes('COMPLETO') || s === 'FT') return 'FULL TIME';
+        if (s.includes('PART') || s.includes('MEDIO') || s === 'PT') return 'PART TIME';
         return null;
       };
 
@@ -8746,22 +8749,19 @@ export async function fetchDynamicIopFtesMap() {
         const capCond = String(capCondMap.get(`${rawG}|${camp}`) || capCondMap.get(rawG) || '').toUpperCase().trim();
         const nomFallbackCond = nomByDocOnly.get(doc) || '';
 
-        let isPt = null;
-        for (const candidate of [nomExactCond, asisCond, capCond, nomFallbackCond]) {
-          isPt = detectIsPartTime(candidate);
-          if (isPt !== null) break;
-        }
-        isPt = Boolean(isPt);
-
-        const weight = isPt ? 0.5 : 1.0;
+        const condicion = [nomExactCond, asisCond, capCond, nomFallbackCond]
+          .map(detectCondicion)
+          .find(Boolean) || 'FULL TIME';
+        const weight = resolveFteWeight(condicion);
 
         // Agrupación canónica por clave compuesta cohorte|campaña (evita contaminación entre campañas con mismo código de grupo)
         const compositeKey = `${rawG}|${camp}`;
         const cur = groupMap.get(compositeKey) || { count: 0, ftes: 0, pt: 0, ft: 0, docs: [] };
         cur.count++;
         cur.ftes += weight;
-        if (isPt) cur.pt++; else cur.ft++;
-        cur.docs.push({ documento: doc, fte: weight, condicion: isPt ? 'PART TIME' : 'FULL TIME' });
+        if (condicion === 'PART TIME') cur.pt++;
+        if (condicion === 'FULL TIME') cur.ft++;
+        cur.docs.push({ documento: doc, fte: weight, condicion });
         groupMap.set(compositeKey, cur);
 
         // Rastrear campañas por código simple para saber si es unívoco
@@ -9441,7 +9441,7 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
         hasDescInRecords
       );
 
-      // FTE real: condición del registro I-OP, luego nómina, luego grupo. FULL TIME = 1, PART TIME = 0.5
+      // FTE real: condición del registro I-OP, luego nómina, luego grupo.
       const fteWeight = resolveFteWeight(
         iopRecord?.condicion_laboral,
         iopRecord?.condicion,
@@ -9449,7 +9449,6 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
         n.condicion_laboral,
         grupoInfo.condicion
       );
-      const isPartTime = fteWeight === 0.5;
 
       const tieneIngreso = Boolean(iopRecord);
 
@@ -9491,7 +9490,7 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
         docs_iop_detalle.push({
           documento: doc,
           fte: fteWeight,
-          condicion: isPartTime ? 'PART TIME' : 'FULL TIME',
+          condicion: fteWeight === MINFULL_FTE ? 'MINFULL' : fteWeight === 0.5 ? 'PART TIME' : 'FULL TIME',
           fecha_iop: fechaIop,
           grupo_codigo,
           campana,

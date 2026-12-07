@@ -8,6 +8,7 @@
 
 import { normalize2026Period } from './dashboardAnalytics'
 import { resolveFteWeight } from './dataService'
+import { CONDICIONES_LABORALES, esMinfull, etiquetaCondicionLaboral } from './condicionesLaborales'
 
 export const COBERTURA_COLORS = {
   rq: '#E67E22',
@@ -21,16 +22,18 @@ export const COBERTURA_COLORS = {
 }
 
 export const MODALIDADES = ['PRESENCIAL', 'REMOTO']
-export const CONDICIONES = ['FULL TIME', 'PART TIME']
+export const CONDICIONES = CONDICIONES_LABORALES
 
 export function normalizeCondicionLaboral(raw) {
   const s = cleanUpper(raw)
+  if (esMinfull(s)) return 'MINFULL'
   if (s.includes('PART')) return 'PART TIME'
   if (s.includes('FULL')) return 'FULL TIME'
   return 'FULL TIME'
 }
 
 export function condicionLabel(condicion) {
+  if (condicion === 'MINFULL') return etiquetaCondicionLaboral(condicion)
   if (condicion === 'PART TIME') return 'Part time'
   return 'Full time'
 }

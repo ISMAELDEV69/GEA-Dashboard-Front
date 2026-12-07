@@ -6,6 +6,7 @@ import { nameMatches } from '../../lib/dashboardAnalytics'
 import { parseFechaNacimiento, normalizeTiempoExperiencia, extractPhonesFromText } from '../../lib/nominaConsolidadoSchema'
 import { Loader2, Save, AlertCircle, CheckCircle2, Users, FileCheck, UserCheck, ShieldCheck, RefreshCw, ChevronDown, ChevronUp, Trash2, AlertTriangle, Pencil, X, Eye, Lock, MessageSquare, Copy, Check, Sparkles, FileSpreadsheet, FileWarning, CheckCheck, Send, Filter } from 'lucide-react'
 import ColumnFilter from '../ui/ColumnFilter'
+import { CONDICIONES_LABORALES, etiquetaCondicionLaboral } from '../../lib/condicionesLaborales'
 
 export function isRowBolsaCapa(row) {
   if (!row) return false
@@ -272,7 +273,7 @@ export const OPERACION_COLUMNS = [
   { key: 'reclutador', label: 'RECLUTADOR', width: 220, isLocked: true },
   { key: 'sede', label: 'SEDE', width: 150, type: 'select', options: ['ATE', 'SAN ISIDRO', 'COMAS', 'JOCKEY'] },
   { key: 'modalidad', label: 'MODALIDAD', width: 120, type: 'select', options: ['PRESENCIAL', 'HIBRIDO', 'REMOTO'] },
-  { key: 'condicion', label: 'CONDICIÓN', width: 120, type: 'select', options: ['FULL TIME', 'PART TIME'] },
+  { key: 'condicion', label: 'CONDICIÓN', width: 160, type: 'select', options: CONDICIONES_LABORALES },
   { key: 'horario_gestion', label: 'HORARIO DE GESTIÓN', width: 150 },
   { key: 'descanso', label: 'DESCANSO', width: 100 },
   { key: 'envio_dni', label: 'ENVÍO DNI', width: 120, type: 'select', options: ['SI', '-', 'PENDIENTE'] },
@@ -2047,7 +2048,7 @@ export default function NominaGridEditor({
                               <option value="" className="bg-[var(--bg-surface)] text-[var(--text-muted)]">--</option>
                               {(col.options || []).map(opt => (
                                 <option key={opt} value={opt} className="bg-[var(--bg-surface)] text-[var(--text-primary)]">
-                                  {opt}
+                                  {col.key === 'condicion' ? etiquetaCondicionLaboral(opt) : opt}
                                 </option>
                               ))}
                             </select>

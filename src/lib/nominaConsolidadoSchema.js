@@ -1,3 +1,4 @@
+import { CONDICIONES_LABORALES, etiquetaCondicionLaboral } from './condicionesLaborales.js'
 
 function parseTimestamp(val) {
   if (!val) return null
@@ -1279,4 +1280,11 @@ export const STEP_LABELS = []
 export const STEP_FIELDS = {}
 export const REQUIRED_NOMINA_FIELDS = []
 export const parseMoney = () => 0
-export const NOMINA_FIELD_META = {}
+export const NOMINA_FIELD_META = {
+  condicion: {
+    label: 'Condición laboral',
+    type: 'select',
+    options: CONDICIONES_LABORALES,
+    optionLabel: etiquetaCondicionLaboral,
+  },
+}

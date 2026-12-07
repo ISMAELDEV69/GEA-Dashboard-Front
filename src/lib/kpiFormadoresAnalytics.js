@@ -6,6 +6,7 @@
  */
 
 import { isBajaDia1, resolveFteWeight, parseFechaAsistencia } from './dataService'
+import { esMinfull } from './condicionesLaborales'
 import { isMotivoExcluidoDesercionFormacion } from './bajaDia1Rules'
 import { normalize2026Period } from './dashboardAnalytics'
 
@@ -126,6 +127,7 @@ function cleanMod(value) {
 
 function cleanCond(value) {
   const n = normKpi(value)
+  if (esMinfull(value)) return 'MINFULL'
   if (n.includes('PART')) return 'PART TIME'
   if (n.includes('FULL')) return 'FULL TIME'
   return n || ''

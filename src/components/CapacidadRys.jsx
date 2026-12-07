@@ -12,6 +12,7 @@ import {
 } from '../lib/capacidadRysSchema'
 import { saveGrupoCapacitacion, importCapacidadRysBulk, syncCapacidadRysFromDrive } from '../lib/dataService'
 import { enrichGruposWithStats } from '../lib/capacidadRysSync'
+import { CONDICIONES_LABORALES, etiquetaCondicionLaboral } from '../lib/condicionesLaborales'
 import PageLayout from './ui/PageLayout'
 import PageHeader from './ui/PageHeader'
 import Card from './ui/Card'
@@ -727,7 +728,7 @@ export default function CapacidadRys({ grupos = [], campanas = [], postulantes =
                         semana: 'semana_label',
                       }[fieldKey] || fieldKey
 
-                      const listId = ['campana_nombre', 'segmento'].includes(formKey) ? `list-${formKey}` : undefined;
+                      const listId = ['campana_nombre', 'segmento', 'sede', 'condicion'].includes(formKey) ? `list-${formKey}` : undefined;
 
                       if (col.type === 'select') {
                         return (
@@ -760,6 +761,8 @@ export default function CapacidadRys({ grupos = [], campanas = [], postulantes =
                              <datalist id={listId}>
                                 {formKey === 'campana_nombre' && campanaOptions.map(c => <option key={c} value={c} />)}
                                 {formKey === 'segmento' && segmentoOptions.map(s => <option key={s} value={s} />)}
+                                {formKey === 'sede' && ['ATE', 'JOCKEY', 'COMAS', 'SAN ISIDRO', 'LIMA'].map(s => <option key={s} value={s} />)}
+                                {formKey === 'condicion' && CONDICIONES_LABORALES.map(c => <option key={c} value={c} label={etiquetaCondicionLaboral(c)} />)}
                              </datalist>
                           )}
                         </label>
