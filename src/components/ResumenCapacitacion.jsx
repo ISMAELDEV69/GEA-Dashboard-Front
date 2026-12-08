@@ -1690,43 +1690,22 @@ export default function ResumenCapacitacion({
 
     return {
       desercionGlobal: {
-        value: parseFloat(pctDesercionGlobal.toFixed(2)),
-        target: 20.00,
+        value: pctDesercionGlobal,
         metrics: [
           { label: 'Base Día 1', value: `${d1.toLocaleString('es-PE')} pers.` },
           { label: 'Bajas Totales', value: `${desertoresTotal.toLocaleString('es-PE')} pers.` },
         ],
-        status: pctDesercionGlobal <= 20
-          ? { label: 'En Meta', tone: 'healthy' }
-          : pctDesercionGlobal <= 35
-            ? { label: 'Precaución', tone: 'caution' }
-            : { label: 'Crítico', tone: 'critical' },
-        subMetrics: [
-          { label: 'Q Día 1', value: d1.toLocaleString('es-PE') },
-          { label: 'Desertores', value: desertoresTotal.toLocaleString('es-PE') }
-        ]
       },
       desercionCT: {
-        value: parseFloat(pctDesercionCT.toFixed(2)),
-        target: 20.00,
+        value: pctDesercionCT,
         metrics: [
           { label: 'Base Día 1', value: `${d1.toLocaleString('es-PE')} pers.` },
           { label: 'Bajas Aula (CT)', value: `${desertoresCt.toLocaleString('es-PE')} pers.` },
           { label: 'Pases a OJT', value: `${qIniciaOjt.toLocaleString('es-PE')} pers.` },
         ],
-        status: pctDesercionCT <= 20
-          ? { label: 'Controlado', tone: 'healthy' }
-          : pctDesercionCT <= 35
-            ? { label: 'Alerta', tone: 'caution' }
-            : { label: 'Crítico', tone: 'critical' },
-        subMetrics: [
-          { label: 'Q Día 1', value: d1.toLocaleString('es-PE') },
-          { label: 'Desertores CT', value: desertoresCt.toLocaleString('es-PE') }
-        ]
       },
       dotacion: {
-        value: parseFloat(pctDotacion.toFixed(2)),
-        target: 80.00,
+        value: pctDotacion,
         metrics: [
           { label: 'Meta Solicitada (RQ)', value: `${formatFte(rq)} FTEs` },
           { label: 'Pases I-OP Reales', value: `${formatFte(iopFtes)} FTEs (${iop} pers.)` },
@@ -1736,33 +1715,14 @@ export default function ResumenCapacitacion({
             highlight: brechaFtes > 0 ? 'critical' : 'healthy'
           },
         ],
-        status: pctDotacion >= 80
-          ? { label: 'En Meta', tone: 'healthy' }
-          : pctDotacion >= 60
-            ? { label: 'Precaución', tone: 'caution' }
-            : { label: 'Crítico', tone: 'critical' },
-        subMetrics: [
-          { label: "RQ FTE's", value: formatFte(rq) },
-          { label: "Dotación FTE's", value: formatFte(iopFtes) }
-        ]
       },
       desercionOJT: {
-        value: parseFloat(pctDesercionOJT.toFixed(2)),
-        target: 20.00,
+        value: pctDesercionOJT,
         metrics: [
           { label: 'En Tránsito OJT', value: `${ojt.toLocaleString('es-PE')} pers.` },
           { label: 'Graduados I-OP', value: `${iop.toLocaleString('es-PE')} pers.` },
           { label: 'Bajas en OJT', value: `${desertoresOjt.toLocaleString('es-PE')} pers.` },
         ],
-        status: pctDesercionOJT <= 10
-          ? { label: 'Excelente', tone: 'healthy' }
-          : pctDesercionOJT <= 20
-            ? { label: 'En Meta', tone: 'healthy' }
-            : { label: 'Crítico', tone: 'critical' },
-        subMetrics: [
-          { label: 'Q Inicia OJT', value: Number(qIniciaOjt || 0).toLocaleString('es-PE') },
-          { label: 'Desertores OJT', value: Number(desertoresOjt || 0).toLocaleString('es-PE') }
-        ]
       }
     };
   }, [kpis]);
@@ -2461,8 +2421,7 @@ export default function ResumenCapacitacion({
             </div>
 
             {/* Gauges */}
-            <div className="xl:col-span-7 relative overflow-hidden bg-gradient-to-br from-[var(--surface)] to-indigo-950/25 p-5 rounded-2xl border border-indigo-500/15 shadow-lg shadow-black/20 flex flex-col">
-              <div className="pointer-events-none absolute -bottom-10 -right-10 w-48 h-48 bg-indigo-500/8 rounded-full blur-3xl" />
+            <div className="xl:col-span-7 min-w-0 bg-[var(--surface-elevated)] p-4 sm:p-5 rounded-2xl border border-[var(--border-normal)] shadow-sm flex flex-col">
               <div className="relative flex items-center justify-between mb-4 pb-3 border-b border-[var(--border-subtle)]">
                 <div className="flex items-center gap-2.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee]" />
@@ -2482,45 +2441,25 @@ export default function ResumenCapacitacion({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
                 <SemicircleGauge
-                  compact
                   title="Dotación vs RQ"
                   value={executiveGaugesData.dotacion.value}
-                  target={executiveGaugesData.dotacion.target}
                   type="dotacion"
-                  maxVal={100}
                   metrics={executiveGaugesData.dotacion.metrics}
-                  status={executiveGaugesData.dotacion.status}
-                  subMetrics={executiveGaugesData.dotacion.subMetrics}
                 />
                 <SemicircleGauge
-                  compact
                   title="Deserción Global"
                   value={executiveGaugesData.desercionGlobal.value}
-                  target={executiveGaugesData.desercionGlobal.target}
-                  type="desercion"
                   metrics={executiveGaugesData.desercionGlobal.metrics}
-                  status={executiveGaugesData.desercionGlobal.status}
-                  subMetrics={executiveGaugesData.desercionGlobal.subMetrics}
                 />
                 <SemicircleGauge
-                  compact
                   title="Deserción Aula (CT)"
                   value={executiveGaugesData.desercionCT.value}
-                  target={executiveGaugesData.desercionCT.target}
-                  type="desercion"
                   metrics={executiveGaugesData.desercionCT.metrics}
-                  status={executiveGaugesData.desercionCT.status}
-                  subMetrics={executiveGaugesData.desercionCT.subMetrics}
                 />
                 <SemicircleGauge
-                  compact
                   title="Deserción OJT (Piso)"
                   value={executiveGaugesData.desercionOJT.value}
-                  target={executiveGaugesData.desercionOJT.target}
-                  type="desercion"
                   metrics={executiveGaugesData.desercionOJT.metrics}
-                  status={executiveGaugesData.desercionOJT.status}
-                  subMetrics={executiveGaugesData.desercionOJT.subMetrics}
                 />
               </div>
             </div>

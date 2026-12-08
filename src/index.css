@@ -229,6 +229,9 @@
   --status-a-text: #047857;
   --status-b-bg: rgba(225, 29, 72, 0.15);
   --status-b-text: #be123c;
+  --gauge-warning-bg: #fef08a;
+  --gauge-warning-text: #0f172a;
+  --gauge-warning-accent: #facc15;
   --status-fi-bg: rgba(249, 115, 22, 0.15);
   --status-fi-text: #c2410c;
   --status-fj-bg: rgba(147, 51, 234, 0.15);
@@ -290,6 +293,9 @@
   --status-a-text: #34d399;
   --status-b-bg: rgba(159, 18, 57, 0.35);
   --status-b-text: #fb7185;
+  --gauge-warning-bg: #3d3510;
+  --gauge-warning-text: #fde047;
+  --gauge-warning-accent: #facc15;
   --status-fi-bg: rgba(249, 115, 22, 0.25);
   --status-fi-text: #fb923c;
   --status-fj-bg: rgba(168, 85, 247, 0.25);
@@ -351,6 +357,9 @@
   --status-a-text: #34d399;
   --status-b-bg: rgba(159, 18, 57, 0.35);
   --status-b-text: #fb7185;
+  --gauge-warning-bg: #3d3510;
+  --gauge-warning-text: #fde047;
+  --gauge-warning-accent: #facc15;
   --status-fi-bg: rgba(249, 115, 22, 0.25);
   --status-fi-text: #fb923c;
   --status-fj-bg: rgba(168, 85, 247, 0.25);
