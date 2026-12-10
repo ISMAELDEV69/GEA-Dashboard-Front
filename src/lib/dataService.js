@@ -348,11 +348,78 @@ export async function fetchUserProfile(userId, sessionUser = null) {
   const attachNombreCompleto = async (profile, sessionUser = null) => {
     if (!profile) return profile;
     try {
+      const uid = profile.id || sessionUser?.id || null;
       const email = String(sessionUser?.email || '').toLowerCase().trim();
       const userAlix = email.includes('@') ? email.split('@')[0] : '';
       const searchTerm = String(profile.nombre || '').trim();
 
-      // 1. Check in equipo_reclutamiento
+      const applyReclutamientoMatch = (rec) => {
+        if (!rec) return false;
+        const full = `${rec.apellido_paterno || ''} ${rec.apellido_materno || ''} ${rec.nombres_completos || ''}`.trim().replace(/\s+/g, ' ');
+        profile.nombre_completo = full || profile.nombre;
+        profile.nombre = profile.nombre_completo;
+        profile.documento = rec.documento;
+        profile.dni = rec.documento;
+        profile.nombres = rec.nombres_completos;
+        profile.nombres_completos = rec.nombres_completos;
+        profile.apellido_paterno = rec.apellido_paterno;
+        profile.apellido_materno = rec.apellido_materno;
+        profile.primer_nombre = String(rec.nombres_completos || '').trim().split(' ')[0] || '';
+        profile.cargo = rec.cargo;
+        profile.es_reclutador = true;
+        profile.tipo_usuario = profile.tipo_usuario || 'RECLUTAMIENTO';
+        if (profile.rol === 'visor' || !profile.rol) {
+          profile.rol = 'reclutador';
+        }
+        return true;
+      };
+
+      const applyFormacionMatch = (form) => {
+        if (!form) return false;
+        const normNames = cleanEquipoFormacionParts(form);
+        const full = normNames.datos_completos || `${form.nombres_completos || ''} ${form.apellido_paterno || ''} ${form.apellido_materno || ''}`.trim().replace(/\s+/g, ' ');
+        profile.nombre_completo = full || profile.nombre;
+        profile.nombre = profile.nombre_completo;
+        profile.documento = form.documento;
+        profile.formador_documento = form.documento;
+        profile.nombres = normNames.nombres_completos || form.nombres_completos;
+        profile.nombres_completos = normNames.nombres_completos || form.nombres_completos;
+        profile.apellido_paterno = form.apellido_paterno;
+        profile.apellido_materno = form.apellido_materno;
+        profile.primer_nombre = String(normNames.nombres_completos || form.nombres_completos || '').trim().split(' ')[0] || '';
+        profile.cargo = form.cargo_funcional;
+        profile.segmento = profile.segmento || form.segmento || null;
+        profile.campana = form.campana || form.subcampana || null;
+        profile.subcampana = form.subcampana || form.campana || null;
+        profile.sede = form.sede || null;
+        profile.es_formador = true;
+        profile.tipo_usuario = profile.tipo_usuario || 'CAPACITACION';
+        if (profile.rol === 'visor' || !profile.rol) {
+          profile.rol = 'formador';
+        }
+        return true;
+      };
+
+      // 0. Enlace directo 1:1 por user_id (Capacitación y Reclutamiento)
+      if (uid) {
+        const [{ data: formByUid, error: formUidErr }, { data: recByUid }] = await Promise.all([
+          supabase
+            .from('equipo_formacion')
+            .select('documento, apellido_paterno, apellido_materno, nombres_completos, datos_completos, usuario_alix, cargo_funcional, sede, segmento, campana, subcampana')
+            .eq('user_id', uid)
+            .maybeSingle(),
+          supabase
+            .from('equipo_reclutamiento')
+            .select('documento, apellido_paterno, apellido_materno, nombres_completos, alix, cargo')
+            .eq('user_id', uid)
+            .maybeSingle(),
+        ]);
+
+        if (!formUidErr && applyFormacionMatch(formByUid)) return profile;
+        if (applyReclutamientoMatch(recByUid)) return profile;
+      }
+
+      // 1. Check in equipo_reclutamiento por alix / nombre
       if (userAlix) {
         const { data: recByAlix } = await supabase
           .from('equipo_reclutamiento')
@@ -360,24 +427,7 @@ export async function fetchUserProfile(userId, sessionUser = null) {
           .eq('alix', userAlix)
           .maybeSingle();
 
-        if (recByAlix) {
-          const full = `${recByAlix.apellido_paterno || ''} ${recByAlix.apellido_materno || ''} ${recByAlix.nombres_completos || ''}`.trim().replace(/\s+/g, ' ');
-          profile.nombre_completo = full;
-          profile.nombre = full;
-          profile.documento = recByAlix.documento;
-          profile.dni = recByAlix.documento;
-          profile.nombres = recByAlix.nombres_completos;
-          profile.nombres_completos = recByAlix.nombres_completos;
-          profile.apellido_paterno = recByAlix.apellido_paterno;
-          profile.apellido_materno = recByAlix.apellido_materno;
-          profile.primer_nombre = String(recByAlix.nombres_completos || '').trim().split(' ')[0] || '';
-          profile.cargo = recByAlix.cargo;
-          profile.es_reclutador = true;
-          if (profile.rol === 'visor' || !profile.rol) {
-            profile.rol = 'reclutador';
-          }
-          return profile;
-        }
+        if (applyReclutamientoMatch(recByAlix)) return profile;
       }
 
       if (searchTerm) {
@@ -387,79 +437,29 @@ export async function fetchUserProfile(userId, sessionUser = null) {
           .or(`alix.eq.${searchTerm},nombres_completos.eq.${searchTerm}`)
           .maybeSingle();
 
-        if (recData) {
-          const full = `${recData.apellido_paterno || ''} ${recData.apellido_materno || ''} ${recData.nombres_completos || ''}`.trim().replace(/\s+/g, ' ');
-          profile.nombre_completo = full;
-          profile.nombre = full;
-          profile.documento = recData.documento;
-          profile.dni = recData.documento;
-          profile.nombres = recData.nombres_completos;
-          profile.nombres_completos = recData.nombres_completos;
-          profile.apellido_paterno = recData.apellido_paterno;
-          profile.apellido_materno = recData.apellido_materno;
-          profile.primer_nombre = String(recData.nombres_completos || '').trim().split(' ')[0] || '';
-          profile.cargo = recData.cargo;
-          profile.es_reclutador = true;
-          if (profile.rol === 'visor' || !profile.rol) {
-            profile.rol = 'reclutador';
-          }
-          return profile;
-        }
+        if (applyReclutamientoMatch(recData)) return profile;
       }
 
-      // 2. Check in equipo_formacion
+      // 2. Check in equipo_formacion (tabla única de capacitación) por usuario_alix / nombre
+      const eqSelectCols = 'documento, apellido_paterno, apellido_materno, nombres_completos, datos_completos, usuario_alix, cargo_funcional, sede, segmento, subcampana';
       if (userAlix) {
         const { data: formByAlix } = await supabase
           .from('equipo_formacion')
-          .select('documento, apellido_paterno, apellido_materno, nombres_completos, usuario_alix, cargo_funcional')
+          .select(eqSelectCols)
           .eq('usuario_alix', userAlix)
           .maybeSingle();
 
-        if (formByAlix) {
-          const full = `${formByAlix.apellido_paterno || ''} ${formByAlix.apellido_materno || ''} ${formByAlix.nombres_completos || ''}`.trim().replace(/\s+/g, ' ');
-          profile.nombre_completo = full;
-          profile.nombre = full;
-          profile.documento = formByAlix.documento;
-          profile.formador_documento = formByAlix.documento;
-          profile.nombres = formByAlix.nombres_completos;
-          profile.nombres_completos = formByAlix.nombres_completos;
-          profile.apellido_paterno = formByAlix.apellido_paterno;
-          profile.apellido_materno = formByAlix.apellido_materno;
-          profile.primer_nombre = String(formByAlix.nombres_completos || '').trim().split(' ')[0] || '';
-          profile.cargo = formByAlix.cargo_funcional;
-          profile.es_formador = true;
-          if (profile.rol === 'visor' || !profile.rol) {
-            profile.rol = 'formador';
-          }
-          return profile;
-        }
+        if (applyFormacionMatch(formByAlix)) return profile;
       }
 
       if (searchTerm) {
         const { data: formData } = await supabase
           .from('equipo_formacion')
-          .select('documento, apellido_paterno, apellido_materno, nombres_completos, usuario_alix, cargo_funcional')
+          .select(eqSelectCols)
           .or(`usuario_alix.eq.${searchTerm},nombres_completos.eq.${searchTerm}`)
           .maybeSingle();
 
-        if (formData) {
-          const full = `${formData.apellido_paterno || ''} ${formData.apellido_materno || ''} ${formData.nombres_completos || ''}`.trim().replace(/\s+/g, ' ');
-          profile.nombre_completo = full;
-          profile.nombre = full;
-          profile.documento = formData.documento;
-          profile.formador_documento = formData.documento;
-          profile.nombres = formData.nombres_completos;
-          profile.nombres_completos = formData.nombres_completos;
-          profile.apellido_paterno = formData.apellido_paterno;
-          profile.apellido_materno = formData.apellido_materno;
-          profile.primer_nombre = String(formData.nombres_completos || '').trim().split(' ')[0] || '';
-          profile.cargo = formData.cargo_funcional;
-          profile.es_formador = true;
-          if (profile.rol === 'visor' || !profile.rol) {
-            profile.rol = 'formador';
-          }
-          return profile;
-        }
+        if (applyFormacionMatch(formData)) return profile;
       }
     } catch(e) {
       console.warn("attachNombreCompleto error:", e);
@@ -473,21 +473,31 @@ export async function fetchUserProfile(userId, sessionUser = null) {
   const { data: rpcData, error: rpcErr } = await supabase.rpc('get_my_profile')
   if (!rpcErr && rpcData) return await attachNombreCompleto(rpcData, sessionUser)
 
-  // 2. Consulta canónica a perfiles incluyendo segmento si existe
+  // 2. Consulta canónica a perfiles incluyendo columnas extendidas si existen
   let { data, error } = await supabase
     .from('perfiles')
-    .select('id, nombre, rol, segmento')
+    .select('id, nombre, rol, segmento, tipo_usuario, documento, empresa_externa, estado_acceso')
     .eq('id', userId)
     .maybeSingle()
 
-  if (error && (error.code === 'PGRST204' || error.message?.includes('segmento') || error.code === '42703')) {
-    const fallbackRes = await supabase
+  if (error && (error.code === 'PGRST204' || error.code === '42703')) {
+    const segRes = await supabase
       .from('perfiles')
-      .select('id, nombre, rol')
+      .select('id, nombre, rol, segmento')
       .eq('id', userId)
       .maybeSingle()
-    data = fallbackRes.data
-    error = fallbackRes.error
+    data = segRes.data
+    error = segRes.error
+
+    if (error && (error.code === 'PGRST204' || error.message?.includes('segmento') || error.code === '42703')) {
+      const fallbackRes = await supabase
+        .from('perfiles')
+        .select('id, nombre, rol')
+        .eq('id', userId)
+        .maybeSingle()
+      data = fallbackRes.data
+      error = fallbackRes.error
+    }
   }
 
   if (error) throw error
@@ -679,7 +689,7 @@ export async function fetchAllConsolidado({ periodo = null, all = false, since =
       chunkTasks.push(() => {
         let dataQuery = supabase
           .from('consolidado_asistencias')
-          .select('id, documento, motivo_baja, fecha_registro_asistencia, campana, codigo_grupo, grupo, nombre_formador, apellido_paterno, apellido_materno, nombres, sigla, estado, tipo_reclutado, archivo_origen, corte')
+          .select('id, documento, motivo_baja, fecha_registro_asistencia, campana, codigo_grupo, grupo, documento_formador, nombre_formador, apellido_paterno, apellido_materno, nombres, sigla, estado, tipo_reclutado, archivo_origen, corte')
           .order('id', { ascending: true })
           .range(from, from + step - 1);
 
@@ -984,30 +994,114 @@ export async function adminResetUserPassword(userId, newPassword) {
   return data
 }
 
-export async function createUserAccount({ email, password, nombre, rol }) {
+export async function createUserAccount({
+  email,
+  password,
+  nombre,
+  rol,
+  tipo_usuario = null,
+  documento = null,
+  segmento = null,
+  campana = null,
+  sede = null,
+  cargo_funcional = null,
+  empresa_externa = null,
+  usuario_alix = null,
+}) {
   if (DB_MODE !== 'supabase') {
     throw new Error('Creación de usuarios disponible solo con Supabase activo.')
   }
 
   const cleanEmail = email.trim().toLowerCase()
   const safeRol = VALID_ROLES.includes(rol) ? rol : 'visor'
-  const displayName = nombre.trim() || cleanEmail.split('@')[0]
+  const displayName = (nombre || '').trim() || cleanEmail.split('@')[0]
+  const cleanDoc = documento && String(documento).trim() !== '—' ? String(documento).trim() : null
+  const cleanAlix = (usuario_alix || cleanEmail.split('@')[0] || '').trim()
 
-  // Método principal: RPC en PostgreSQL (no requiere Edge Function)
-  const { data: rpcData, error: rpcError } = await supabase.rpc('admin_create_user', {
+  const syncAfterCreate = async (userObj) => {
+    if (!userObj?.id) return userObj
+    try {
+      const resolvedTipo = tipo_usuario || (
+        ['formador', 'supervisor_capacitacion', 'coordinador_capacitacion', 'jefe_capacitacion'].includes(safeRol)
+          ? 'CAPACITACION'
+          : ['reclutador', 'coordinador_rys', 'jefe_rys'].includes(safeRol)
+            ? 'RECLUTAMIENTO'
+            : 'EXTERNO'
+      )
+
+      const perfilPatch = {
+        tipo_usuario: resolvedTipo,
+        ...(cleanDoc ? { documento: cleanDoc } : {}),
+        ...(segmento !== undefined && segmento !== null ? { segmento: segmento || null } : {}),
+        ...(empresa_externa ? { empresa_externa: String(empresa_externa).trim() } : {}),
+      }
+      await supabase.from('perfiles').update(perfilPatch).eq('id', userObj.id).then(() => {}, () => {})
+
+      if (resolvedTipo === 'CAPACITACION' && cleanDoc) {
+        await addEquipoFormacion({
+          documento: cleanDoc,
+          nombres_completos: displayName.toUpperCase(),
+          ...(sede ? { sede } : {}),
+          ...(segmento ? { segmento } : {}),
+          ...(campana ? { campana, subcampana: campana } : {}),
+          ...(cargo_funcional ? { cargo_funcional, cargo_contractual: cargo_funcional } : {}),
+          usuario_alix: cleanAlix,
+          user_id: userObj.id,
+          correo_acceso: cleanEmail,
+          rol_sistema: safeRol,
+          estado: 'ACTIVO',
+        }).catch(() => {})
+      } else if (resolvedTipo === 'RECLUTAMIENTO' && cleanDoc) {
+        await updateEquipoReclutamiento(cleanDoc, {
+          alix: cleanAlix,
+          user_id: userObj.id,
+          correo_acceso: cleanEmail,
+        }).catch(() => {})
+      }
+    } catch (syncErr) {
+      console.warn('Aviso sincronizando perfil/equipo tras crear usuario:', syncErr)
+    }
+    invalidateCache('equipo_formacion')
+    invalidateCache('formadores_list')
+    invalidateCache('equipo_reclutamiento')
+    return userObj
+  }
+
+  // Método principal: RPC extendida en PostgreSQL
+  let { data: rpcData, error: rpcError } = await supabase.rpc('admin_create_user', {
     p_email: cleanEmail,
     p_password: password,
     p_nombre: displayName,
     p_rol: safeRol,
+    p_tipo_usuario: tipo_usuario || null,
+    p_documento: cleanDoc,
+    p_segmento: segmento || null,
+    p_campana: campana || null,
+    p_sede: sede || null,
+    p_cargo_funcional: cargo_funcional || null,
+    p_empresa_externa: empresa_externa || null,
+    p_usuario_alix: cleanAlix,
   })
 
+  // Retrocompatibilidad si la BD aún tiene la firma clásica de 4 parámetros
+  if (rpcError && (rpcError.code === 'PGRST202' || rpcError.message?.includes('Could not find the function'))) {
+    const classicRes = await supabase.rpc('admin_create_user', {
+      p_email: cleanEmail,
+      p_password: password,
+      p_nombre: displayName,
+      p_rol: safeRol,
+    })
+    rpcData = classicRes.data
+    rpcError = classicRes.error
+  }
+
   if (!rpcError && rpcData) {
-    return {
+    return syncAfterCreate({
       id: rpcData.id,
       email: rpcData.email || cleanEmail,
       nombre: rpcData.nombre || displayName,
       rol: rpcData.rol || safeRol,
-    }
+    })
   }
 
   const rpcMsg = rpcError?.message || ''
@@ -1026,13 +1120,13 @@ export async function createUserAccount({ email, password, nombre, rol }) {
 
       if (existingProfile?.id) {
         await adminResetUserPassword(existingProfile.id, password)
-        await updateUserRole(existingProfile.id, safeRol)
-        return {
+        await updateUserRole(existingProfile.id, safeRol, segmento)
+        return syncAfterCreate({
           id: existingProfile.id,
           email: cleanEmail,
           nombre: displayName,
           rol: safeRol
-        }
+        })
       }
     }
     throw new Error(rpcMsg || 'No se pudo crear el usuario')
@@ -1055,7 +1149,7 @@ export async function createUserAccount({ email, password, nombre, rol }) {
   }
 
   if (data?.error) throw new Error(data.error)
-  return data?.user
+  return syncAfterCreate(data?.user)
 }
 
 export async function updateUserRole(userId, newRole, segmento = null) {
@@ -1154,40 +1248,51 @@ export async function ensureFormador(nombre, documento) {
 
   if (DB_MODE === 'supabase') {
     const { data: byDoc } = await supabase
-      .from('formadores')
-      .select('documento, nombre_completo')
+      .from('equipo_formacion')
+      .select('documento, nombres_completos, datos_completos')
       .eq('documento', docClean)
       .maybeSingle()
     if (byDoc) {
-      if (byDoc.nombre_completo?.toUpperCase() !== nombreClean) {
+      const currentName = (byDoc.datos_completos || byDoc.nombres_completos || '').trim().toUpperCase()
+      if (currentName !== nombreClean) {
         const { error } = await supabase
-          .from('formadores')
-          .update({ nombre_completo: nombreClean, estado: 'Activo' })
+          .from('equipo_formacion')
+          .update({ datos_completos: nombreClean, estado: 'ACTIVO', updated_at: new Date().toISOString() })
           .eq('documento', docClean)
         if (error) throw error
       }
+      invalidateCache('equipo_formacion')
+      invalidateCache('formadores_list')
       return docClean
     }
+
     const { data: byName } = await supabase
-      .from('formadores')
+      .from('equipo_formacion')
       .select('documento')
-      .ilike('nombre_completo', nombreClean)
+      .or(`datos_completos.ilike.${nombreClean},nombres_completos.ilike.${nombreClean}`)
+      .limit(1)
       .maybeSingle()
     if (byName) return byName.documento
 
-    const { error } = await supabase.from('formadores').insert({
+    const { error } = await supabase.from('equipo_formacion').insert({
       documento: docClean,
-      nombre_completo: nombreClean,
-      estado: 'Activo',
+      nombres_completos: nombreClean,
+      datos_completos: nombreClean,
+      cargo_contractual: 'FORMADOR',
+      cargo_funcional: 'FORMADOR',
+      estado: 'ACTIVO',
+      updated_at: new Date().toISOString(),
     })
     if (error) throw error
+    invalidateCache('equipo_formacion')
+    invalidateCache('formadores_list')
     return docClean
   }
 
   const list = getFromStorage('formadores') || []
   const idx = list.findIndex(f => f.documento === docClean || f.nombre_completo?.toUpperCase() === nombreClean)
   if (idx >= 0) return list[idx].documento
-  list.push({ documento: docClean, nombre_completo: nombreClean, estado: 'Activo' })
+  list.push({ documento: docClean, nombre_completo: nombreClean, estado: 'ACTIVO' })
   saveToStorage('formadores', list)
   return docClean
 }
@@ -1932,6 +2037,7 @@ export async function saveGrupoCapacitacion({
   area_traslado,
   condicion,
   estado,
+  sede,
   periodo,
   rango_horario,
   extension_teoria,
@@ -1950,6 +2056,7 @@ export async function saveGrupoCapacitacion({
 
   const campanaClean = campana_nombre?.trim().toUpperCase()
   const semana = semana_trabajo ? Number(semana_trabajo) : null
+  const sedeClean = sede ? String(sede).trim().toUpperCase() : null
 
   const grupoRow = {
     codigo: cleanCodigo,
@@ -1963,6 +2070,7 @@ export async function saveGrupoCapacitacion({
     area_traslado: area_traslado || null,
     condicion: condicion || null,
     estado: estado || 'PLANIFICADO',
+    sede: sedeClean,
     periodo: periodo || null,
     rango_horario: rango_horario || null,
     extension_teoria: extension_teoria || null,
@@ -1990,8 +2098,8 @@ export async function saveGrupoCapacitacion({
     if (existing) {
       for (const key of Object.keys(grupoRow)) {
         if (grupoRow[key] === undefined) continue
-        const valNew = grupoRow[key] === '' ? null : grupoRow[key]
-        const valOld = existing[key] === '' ? null : existing[key]
+        const valNew = grupoRow[key] === '' ? null : (grupoRow[key] ?? null)
+        const valOld = existing[key] === '' ? null : (existing[key] ?? null)
         if (valNew !== valOld) {
           hasChanges = true
           break
@@ -2014,6 +2122,10 @@ export async function saveGrupoCapacitacion({
 
     if (hasChanges) {
       await invalidateCache('grupos_capacidad');
+      await invalidateCache('grupos_con_metas');
+      await invalidateCache('capacidad_rys_lookup');
+      await invalidateCache('v_resumen_capacitacion_cohortes');
+      await invalidateCache('resumen_cap_');
       // Sync nominas if needed
       if (!existing || existing.campana !== grupoRow.campana || existing.semana_trabajo !== grupoRow.semana_trabajo) {
         const { error: syncErr } = await supabase
@@ -2027,6 +2139,18 @@ export async function saveGrupoCapacitacion({
         if (syncErr) console.warn('Sync nominas grupo:', syncErr.message)
       }
       mockAuditLog('capacidad_rys', existing ? 'UPDATE' : 'INSERT', cleanCodigo, null, grupoRow)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+          detail: {
+            grupo_codigo: cleanCodigo,
+            campana: campanaClean || '',
+            affectsResumen: true,
+            touchesIop: false,
+            source: 'capacidad_rys',
+            patchedGroup: { ...grupoRow, fecha: grupoRow.fecha_registro },
+          },
+        }))
+      }
     }
 
     return {
@@ -2133,7 +2257,7 @@ export async function importCapacidadRysBulk(payloads, { onProgress } = {}) {
   try {
     const { data: existingData } = await supabase
       .from('capacidad_rys')
-      .select('codigo, campana, estado, formador_documento, area_traslado')
+      .select('codigo, campana, estado, formador_documento, area_traslado, sede')
       .range(0, 4999)
     const existingMap = new Map()
     if (existingData) {
@@ -2149,6 +2273,7 @@ export async function importCapacidadRysBulk(payloads, { onProgress } = {}) {
       const codigo = String(p.codigo || '').trim().toUpperCase() || null
       const prev = existingMap.get(`${campana}_${codigo}`)
       const incomingArea = p.area_traslado ? String(p.area_traslado).trim().toUpperCase() : ''
+      const incomingSede = p.sede ? String(p.sede).trim().toUpperCase() : ''
 
       return {
         codigo,
@@ -2173,6 +2298,7 @@ export async function importCapacidadRysBulk(payloads, { onProgress } = {}) {
         area_traslado: incomingArea || prev?.area_traslado || null,
         segmento: p.segmento ? String(p.segmento).trim() : inferSegmento(campana),
         estado: p.estado || 'PLANIFICADO',
+        sede: incomingSede || prev?.sede || null,
         formador_documento: prev?.formador_documento || null,
       }
     })
@@ -2239,6 +2365,14 @@ export async function importCapacidadRysBulk(payloads, { onProgress } = {}) {
     }
     await invalidateCache('grupos_capacidad');
     await invalidateCache('grupos_con_metas');
+    await invalidateCache('capacidad_rys_lookup');
+    await invalidateCache('v_resumen_capacitacion_cohortes');
+    await invalidateCache('resumen_cap_');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+        detail: { affectsResumen: true, touchesIop: false, source: 'capacidad_rys_bulk', requireFullReload: true }
+      }));
+    }
   } catch (err) {
     console.error('Bulk upload error:', err)
     results.fail = validPayloads.length
@@ -2456,6 +2590,7 @@ export async function fetchAsistencias({ since = '2026-10-01', all = false, peri
           motivo_baja: row.motivo_baja,
           estado: row.estado || 'ACTIVO',
           tipo_reclutado: row.tipo_reclutado || '',
+          documento_formador: row.documento_formador || '',
           formador: row.nombre_formador,
           archivo_origen: row.archivo_origen || '',
           semana: semFromArchivo,
@@ -2715,7 +2850,7 @@ export function fetchGruposConMetas(bypassCache = false) {
       const [gruposRes, relRes, nominasRes, equipoRes, asisRes, metasEquiposRes] = await Promise.all([
         supabase
           .from('capacidad_rys')
-          .select('codigo, periodo, periodo_ingreso_op, semana_label, semana_trabajo, estado, meta_dia_0, meta_dia_1, rq_solicitado, rq_ftes_solicitado, area_traslado, campana, segmento, modalidad, sede, rango_horario, fecha_registro, fecha_inicio_ojt, fecha_ingreso_op')
+          .select('codigo, periodo, periodo_ingreso_op, semana_label, semana_trabajo, estado, meta_dia_0, meta_dia_1, rq_solicitado, rq_ftes_solicitado, area_traslado, campana, segmento, modalidad, sede, rango_horario, fecha_registro, fecha_inicio_ojt, fecha_ingreso_op, formador_documento')
           .order('codigo')
           .range(0, 4999),
         supabase
@@ -2914,6 +3049,7 @@ export function fetchGruposConMetas(bypassCache = false) {
         periodo_ingreso_op: g.periodo_ingreso_op || '',
         campana_nombre: officialCampana,
         campana: officialCampana,
+        formador_documento: g.formador_documento,
         segmento: officialSegmento,
         supervisor: '',
         estado: g.estado || 'ACTIVO',
@@ -3125,79 +3261,95 @@ export async function saveGrupoMetas(grupoCodigo, reclutadoresMetas, grupoContex
   return true
 }
 
+/**
+ * Limpia nombres y apellidos duplicados heredados de la fusión formadores <-> equipo_formacion.
+ */
+function cleanEquipoFormacionParts(row = {}) {
+  const collapse = (s) => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  const apPat = collapse(row.apellido_paterno);
+  const apMat = collapse(row.apellido_materno);
+  const apPair = collapse([apPat, apMat].filter(Boolean).join(' '));
+  let nom = collapse(row.nombres_completos);
+
+  if (apPair && nom && nom.endsWith(` ${apPair}`)) {
+    const stripped = nom.slice(0, nom.length - apPair.length).trim();
+    if (stripped) nom = stripped;
+  }
+
+  let full = collapse(row.datos_completos);
+  if (apPair && full) {
+    const doubled = ` ${apPair} ${apPair}`;
+    if (full.endsWith(doubled)) {
+      full = full.slice(0, full.length - apPair.length - 1).trim();
+    }
+  }
+  if (!full || (nom && apPair && full === nom && !full.includes(apPair))) {
+    full = collapse([nom, apPat, apMat].filter(Boolean).join(' '));
+  }
+
+  return {
+    nombres_completos: nom || full,
+    datos_completos: full || nom,
+    apellido_paterno: apPat,
+    apellido_materno: apMat,
+  };
+}
+
+function normalizeEquipoFormacionRow(f) {
+  const doc = String(f.documento || '').trim();
+  const names = cleanEquipoFormacionParts(f);
+  const camp = String(f.campana || f.subcampana || '').trim().toUpperCase();
+  return {
+    ...f,
+    documento: doc,
+    nombres_completos: names.nombres_completos,
+    datos_completos: names.datos_completos,
+    nombre_completo: names.datos_completos,
+    apellido_paterno: names.apellido_paterno,
+    apellido_materno: names.apellido_materno,
+    sede: f.sede || '',
+    segmento: f.segmento || '',
+    campana: camp,
+    subcampana: f.subcampana || camp,
+    cargo_contractual: f.cargo_contractual || 'FORMADOR',
+    cargo_funcional: (f.cargo_funcional || 'FORMADOR').trim().toUpperCase(),
+    estado: (f.estado || 'ACTIVO').trim().toUpperCase(),
+    user_id: f.user_id || null,
+    correo_acceso: f.correo_acceso || null,
+    rol_sistema: f.rol_sistema || null,
+  };
+}
+
+const EQUIPO_FORMACION_SELECT_EXTENDED = 'documento, apellido_paterno, apellido_materno, nombres_completos, datos_completos, sede, segmento, campana, subcampana, cargo_contractual, cargo_funcional, estado, fecha_inicio, fecha_cese, bono_bruto, usuario_alix, user_id, correo_acceso, rol_sistema';
+const EQUIPO_FORMACION_SELECT_CLASSIC = 'documento, apellido_paterno, apellido_materno, nombres_completos, datos_completos, sede, segmento, subcampana, cargo_contractual, cargo_funcional, estado, fecha_inicio, fecha_cese, bono_bruto, usuario_alix';
+
+async function fetchEquipoFormacionRaw() {
+  let { data, error } = await supabase
+    .from('equipo_formacion')
+    .select(EQUIPO_FORMACION_SELECT_EXTENDED)
+    .order('nombres_completos');
+
+  if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+    const fb = await supabase
+      .from('equipo_formacion')
+      .select(EQUIPO_FORMACION_SELECT_CLASSIC)
+      .order('nombres_completos');
+    data = fb.data;
+    error = fb.error;
+  }
+  if (error) {
+    console.warn('Error leyendo equipo_formacion:', error);
+    return [];
+  }
+  return (data || [])
+    .filter(f => String(f.documento || '').trim())
+    .map(normalizeEquipoFormacionRow)
+    .sort((a, b) => (a.datos_completos || '').localeCompare(b.datos_completos || ''));
+}
+
 export async function fetchFormadores() {
   if (DB_MODE === 'supabase') {
-    return withCache('formadores_list', 120000, async () => {
-      const map = new Map()
-      // 1. Fetch de tabla formadores
-      try {
-        const { data: formData } = await supabase
-          .from('formadores')
-          .select('documento, nombre_completo, sede, segmento, subcampana, cargo_contractual, cargo_funcional, estado')
-          .order('nombre_completo')
-        
-        if (formData) {
-          formData.forEach(f => {
-            const doc = String(f.documento || '').trim()
-            if (doc) {
-              const nombre = (f.nombre_completo || '').trim().toUpperCase()
-              map.set(doc, {
-                documento: doc,
-                nombre_completo: nombre,
-                nombres_completos: nombre,
-                datos_completos: nombre,
-                sede: f.sede || '',
-                segmento: f.segmento || '',
-                subcampana: f.subcampana || '',
-                cargo_contractual: f.cargo_contractual || 'FORMADOR',
-                cargo_funcional: (f.cargo_funcional || 'FORMADOR').trim().toUpperCase(),
-                estado: (f.estado || 'Activo').trim()
-              })
-            }
-          })
-        }
-      } catch (e) {
-        console.warn('fetchFormadores: error reading formadores:', e)
-      }
-
-      // 2. Fetch de tabla equipo_formacion (merge y enriquecimiento)
-      try {
-        const { data: eqData, error } = await supabase
-          .from('equipo_formacion')
-          .select('documento, apellido_paterno, apellido_materno, nombres_completos, datos_completos, sede, segmento, subcampana, cargo_contractual, cargo_funcional, estado, fecha_inicio, fecha_cese, bono_bruto, usuario_alix')
-          .order('nombres_completos')
-
-        if (!error && eqData) {
-          eqData.forEach(f => {
-            const doc = String(f.documento || '').trim()
-            if (doc) {
-              const existing = map.get(doc) || {}
-              const nombre = (f.datos_completos || f.nombres_completos || existing.nombre_completo || '').trim().toUpperCase()
-              map.set(doc, {
-                ...f,
-                documento: doc,
-                nombre_completo: nombre,
-                nombres_completos: nombre,
-                datos_completos: nombre,
-                sede: f.sede || existing.sede || '',
-                segmento: f.segmento || existing.segmento || '',
-                subcampana: f.subcampana || existing.subcampana || '',
-                cargo_contractual: f.cargo_contractual || existing.cargo_contractual || 'FORMADOR',
-                cargo_funcional: (f.cargo_funcional || existing.cargo_funcional || 'FORMADOR').trim().toUpperCase(),
-                estado: (f.estado || existing.estado || 'ACTIVO').trim().toUpperCase()
-              })
-            }
-          })
-        }
-      } catch (e) {
-        console.warn('fetchFormadores: error reading equipo_formacion:', e)
-      }
-
-      if (map.size > 0) {
-        return Array.from(map.values()).sort((a, b) => (a.nombre_completo || '').localeCompare(b.nombre_completo || ''))
-      }
-      return []
-    })
+    return withCache('formadores_list', 120000, fetchEquipoFormacionRaw);
   }
   // Local fallback
   const list = getFromStorage('formadores') || []
@@ -3208,9 +3360,10 @@ export async function fetchFormadores() {
     datos_completos: f.nombre_completo || f.nombre,
     sede: f.sede || '',
     segmento: f.segmento || '',
+    campana: f.campana || f.subcampana || '',
     subcampana: f.subcampana || '',
     cargo_funcional: f.cargo_funcional || 'FORMADOR',
-    estado: f.estado || 'Activo'
+    estado: f.estado || 'ACTIVO'
   }))
 }
 
@@ -6933,7 +7086,7 @@ export function getEquipoReclutamiento() {
 }
 
 function cleanReclutamientoPayload(payload) {
-  const allowed = ['documento', 'alias', 'apellido_paterno', 'apellido_materno', 'nombres_completos', 'cargo', 'estado', 'fecha_ingreso', 'fecha_cese', 'bono', 'pct_efectivo', 'pct_sodexo', 'alix'];
+  const allowed = ['documento', 'alias', 'apellido_paterno', 'apellido_materno', 'nombres_completos', 'cargo', 'estado', 'fecha_ingreso', 'fecha_cese', 'bono', 'pct_efectivo', 'pct_sodexo', 'alix', 'user_id', 'correo_acceso'];
   const res = {};
   allowed.forEach(k => {
     if (payload[k] !== undefined) {
@@ -6996,122 +7149,107 @@ export async function addEquipoReclutamiento(payload) {
 export function getEquipoFormacion() {
   return withCache('equipo_formacion', 120000, async () => {
     if (DB_MODE === 'supabase') {
-      const map = new Map();
-
-      // 1. Fetch formadores
-      try {
-        const { data: formData } = await supabase
-          .from('formadores')
-          .select('documento, nombre_completo, sede, segmento, subcampana, cargo_contractual, cargo_funcional, estado, fecha_inicio, fecha_cese')
-          .order('nombre_completo');
-
-        if (formData) {
-          formData.forEach(f => {
-            const doc = String(f.documento || '').trim();
-            if (doc) {
-              map.set(doc, {
-                documento: doc,
-                nombres_completos: (f.nombre_completo || '').trim().toUpperCase(),
-                datos_completos: (f.nombre_completo || '').trim().toUpperCase(),
-                sede: f.sede || '',
-                segmento: f.segmento || '',
-                subcampana: f.subcampana || '',
-                cargo_contractual: f.cargo_contractual || 'FORMADOR',
-                cargo_funcional: (f.cargo_funcional || 'FORMADOR').trim().toUpperCase(),
-                estado: (f.estado || 'ACTIVO').trim().toUpperCase(),
-                fecha_inicio: f.fecha_inicio || null,
-                fecha_cese: f.fecha_cese || null
-              });
-            }
-          });
-        }
-      } catch (e) {
-        console.warn('getEquipoFormacion: error reading formadores:', e);
-      }
-
-      // 2. Fetch equipo_formacion (merge/overwrite)
-      try {
-        const { data, error } = await supabase
-          .from('equipo_formacion')
-          .select('documento, apellido_paterno, apellido_materno, nombres_completos, datos_completos, sede, segmento, subcampana, cargo_contractual, cargo_funcional, estado, fecha_inicio, fecha_cese, bono_bruto, usuario_alix')
-          .order('nombres_completos');
-          
-        if (!error && data) {
-          data.forEach(f => {
-            const doc = String(f.documento || '').trim();
-            if (doc) {
-              const existing = map.get(doc) || {};
-              map.set(doc, {
-                ...f,
-                documento: doc,
-                nombres_completos: (f.datos_completos || f.nombres_completos || existing.nombres_completos || '').trim().toUpperCase(),
-                datos_completos: (f.datos_completos || f.nombres_completos || existing.datos_completos || '').trim().toUpperCase(),
-                sede: f.sede || existing.sede || '',
-                segmento: f.segmento || existing.segmento || '',
-                subcampana: f.subcampana || existing.subcampana || '',
-                cargo_contractual: f.cargo_contractual || existing.cargo_contractual || 'FORMADOR',
-                cargo_funcional: (f.cargo_funcional || existing.cargo_funcional || 'FORMADOR').trim().toUpperCase(),
-                estado: (f.estado || existing.estado || 'ACTIVO').trim().toUpperCase()
-              });
-            }
-          });
-        }
-      } catch (e) {
-        console.warn('getEquipoFormacion: error reading equipo_formacion:', e);
-      }
-
-      if (map.size > 0) {
-        return Array.from(map.values()).sort((a, b) => (a.nombres_completos || '').localeCompare(b.nombres_completos || ''));
-      }
+      return fetchEquipoFormacionRaw();
     }
-    
     return [];
   });
 }
 
+function sanitizeEquipoFormacionWritePayload(payload) {
+  const cleanPayload = { ...payload };
+  delete cleanPayload.nombre_completo;
+  delete cleanPayload._tempId;
+  delete cleanPayload._realUsername;
+
+  if (typeof cleanPayload.nombres_completos === 'string') cleanPayload.nombres_completos = cleanPayload.nombres_completos.trim().toUpperCase();
+  if (typeof cleanPayload.apellido_paterno === 'string') cleanPayload.apellido_paterno = cleanPayload.apellido_paterno.trim().toUpperCase();
+  if (typeof cleanPayload.apellido_materno === 'string') cleanPayload.apellido_materno = cleanPayload.apellido_materno.trim().toUpperCase();
+  if (typeof cleanPayload.cargo_funcional === 'string') cleanPayload.cargo_funcional = cleanPayload.cargo_funcional.trim().toUpperCase();
+  if (typeof cleanPayload.cargo_contractual === 'string') cleanPayload.cargo_contractual = cleanPayload.cargo_contractual.trim().toUpperCase();
+  if (typeof cleanPayload.estado === 'string') cleanPayload.estado = cleanPayload.estado.trim().toUpperCase();
+  if (typeof cleanPayload.segmento === 'string') cleanPayload.segmento = cleanPayload.segmento.trim().toUpperCase();
+  if (typeof cleanPayload.campana === 'string') cleanPayload.campana = cleanPayload.campana.trim().toUpperCase();
+  if (typeof cleanPayload.subcampana === 'string') cleanPayload.subcampana = cleanPayload.subcampana.trim().toUpperCase();
+
+  if (cleanPayload.campana && !cleanPayload.subcampana) cleanPayload.subcampana = cleanPayload.campana;
+  if (cleanPayload.subcampana && !cleanPayload.campana) cleanPayload.campana = cleanPayload.subcampana;
+
+  if (cleanPayload.nombres_completos !== undefined || cleanPayload.apellido_paterno !== undefined || cleanPayload.apellido_materno !== undefined) {
+    const cleanedNames = cleanEquipoFormacionParts(cleanPayload);
+    if (cleanPayload.nombres_completos !== undefined) cleanPayload.nombres_completos = cleanedNames.nombres_completos;
+    if (cleanedNames.datos_completos) cleanPayload.datos_completos = cleanedNames.datos_completos;
+  }
+  return cleanPayload;
+}
+
 export async function updateEquipoFormacion(documento, payload) {
   if (DB_MODE === 'supabase') {
-    const cleanPayload = { ...payload }
-    if (typeof cleanPayload.nombres_completos === 'string') cleanPayload.nombres_completos = cleanPayload.nombres_completos.trim().toUpperCase()
-    if (typeof cleanPayload.cargo_funcional === 'string') cleanPayload.cargo_funcional = cleanPayload.cargo_funcional.trim().toUpperCase()
-    if (typeof cleanPayload.estado === 'string') cleanPayload.estado = cleanPayload.estado.trim().toUpperCase()
-
-    const { data, error } = await supabase
+    const cleanPayload = sanitizeEquipoFormacionWritePayload(payload);
+    let { data, error } = await supabase
       .from('equipo_formacion')
       .update({ ...cleanPayload, updated_at: new Date().toISOString() })
       .eq('documento', documento)
       .select()
       .single();
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      const classicPayload = { ...cleanPayload };
+      delete classicPayload.campana;
+      delete classicPayload.user_id;
+      delete classicPayload.correo_acceso;
+      delete classicPayload.rol_sistema;
+      const fb = await supabase
+        .from('equipo_formacion')
+        .update({ ...classicPayload, updated_at: new Date().toISOString() })
+        .eq('documento', documento)
+        .select()
+        .single();
+      data = fb.data;
+      error = fb.error;
+    }
+
     if (error) {
       console.error("Error updating equipo_formacion:", error);
       throw error;
     }
     invalidateCache('equipo_formacion');
     invalidateCache('formadores_list');
-    return data;
+    return data ? normalizeEquipoFormacionRow(data) : null;
   }
   return null;
 }
 
 export async function addEquipoFormacion(payload) {
   if (DB_MODE === 'supabase') {
-    const cleanPayload = { ...payload }
-    if (typeof cleanPayload.nombres_completos === 'string') cleanPayload.nombres_completos = cleanPayload.nombres_completos.trim().toUpperCase()
-    if (typeof cleanPayload.cargo_funcional === 'string') cleanPayload.cargo_funcional = cleanPayload.cargo_funcional.trim().toUpperCase()
-    if (typeof cleanPayload.estado === 'string') cleanPayload.estado = cleanPayload.estado.trim().toUpperCase()
-
-    const { data, error } = await supabase
+    const cleanPayload = sanitizeEquipoFormacionWritePayload(payload);
+    let { data, error } = await supabase
       .from('equipo_formacion')
       .upsert([{ ...cleanPayload, updated_at: new Date().toISOString() }], { onConflict: 'documento' })
       .select()
       .single();
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      const classicPayload = { ...cleanPayload };
+      delete classicPayload.campana;
+      delete classicPayload.user_id;
+      delete classicPayload.correo_acceso;
+      delete classicPayload.rol_sistema;
+      const fb = await supabase
+        .from('equipo_formacion')
+        .upsert([{ ...classicPayload, updated_at: new Date().toISOString() }], { onConflict: 'documento' })
+        .select()
+        .single();
+      data = fb.data;
+      error = fb.error;
+    }
+
     if (error) {
       console.error("Error adding equipo_formacion:", error);
       throw error;
     }
     invalidateCache('equipo_formacion');
     invalidateCache('formadores_list');
-    return data;
+    return data ? normalizeEquipoFormacionRow(data) : null;
   }
   return null;
 }
@@ -8613,7 +8751,7 @@ export const COHORTES_CALIBRACION_OFICIAL = {
   // CLARO PERU RETENCIONES
   'GPOP-2026006|RETENCIONES INBOUND|202610': { rq: 0, rqFtes: 0, d1: 0, desCt: 0, desOjt: 0, iop: 5, iopFtes: 5, ultimaFecha: '23/10/2026' },
   'GPE-2026056|CONTACTADOS|202610': { rq: 8, rqFtes: 8, d1: 14, desCt: 5, desOjt: 0, iop: 9, iopFtes: 9, ultimaFecha: '26/10/2026' },
-  'GPR-2026004|RETENCIONES INBOUND|202610': { rq: 0, rqFtes: 0, d1: 0, desCt: 0, desOjt: 0, iop: 0, iopFtes: 0, ultimaFecha: '31/10/2026' },
+  'GPR-2026004|RETENCIONES INBOUND|202610': { rq: 0, rqFtes: 0, d1: 0, desCt: 0, desOjt: 0, ultimaFecha: '31/10/2026' },
 };
 
 export function getCalibracionOficial(code, campana, periodo) {
@@ -8916,6 +9054,8 @@ function mapResumenCohorteRow(r, dynamicFtesMap) {
   };
 }
 
+const RESUMEN_COHORTES_CACHE_KEY = 'v_resumen_capacitacion_cohortes_v3';
+
 /**
  * Consulta la vista pre-agregada v_resumen_capacitacion_cohortes en PostgreSQL (Supabase).
  * Descarga directamente las cohortes ya totalizadas en <100ms sin saturar la red ni la memoria.
@@ -8926,25 +9066,88 @@ export async function fetchResumenCapacitacionOptimizado(force = false, { forceI
     invalidateCache('v_resumen_capacitacion_cohortes');
     if (forceIop) invalidateCache('dynamic_iop_ftes_map');
   }
-  return withCache('v_resumen_capacitacion_cohortes_v2', 60000, async () => {
-    const [{ data, error }, dynamicFtesMap] = await Promise.all([
-      supabase
-        .from('v_resumen_capacitacion_cohortes')
-        .select('*')
-        .order('grupo_codigo'),
-      fetchDynamicIopFtesMap()
-    ]);
+  return withCache(RESUMEN_COHORTES_CACHE_KEY, 60000, async () => {
+    const { data, error } = await supabase
+      .from('v_resumen_capacitacion_cohortes')
+      .select('*')
+      .order('grupo_codigo')
+      .abortSignal(AbortSignal.timeout(12_000));
     if (error) {
       console.warn('Error fetching v_resumen_capacitacion_cohortes:', error);
       throw error;
     }
-    return (data || []).map(r => mapResumenCohorteRow(r, dynamicFtesMap));
+    if (!data?.length) return [];
+    const dynamicFtesMap = await fetchDynamicIopFtesMap();
+    return data.map(r => mapResumenCohorteRow(r, dynamicFtesMap));
   });
+}
+
+/**
+ * Resuelve la sede dominante desde nominas para una única cohorte (< 500 bytes de Egress).
+ */
+async function fetchDominantSedeByCohort(cleanCode, cleanCamp = '') {
+  let q = supabase.from('nominas').select('campana, sede').eq('grupo_codigo', cleanCode);
+  if (cleanCamp) q = q.eq('campana', cleanCamp);
+  const { data } = await q;
+  const counts = new Map();
+  let bestGlobal = '';
+  let bestGlobalCount = 0;
+  const globalCounts = new Map();
+
+  for (const row of data || []) {
+    const s = String(row?.sede || '').trim().toUpperCase();
+    if (!s || s === '-' || s === 'NULL') continue;
+    const gN = (globalCounts.get(s) || 0) + 1;
+    globalCounts.set(s, gN);
+    if (gN > bestGlobalCount) {
+      bestGlobalCount = gN;
+      bestGlobal = s;
+    }
+    const campKey = String(row?.campana || '').trim().toUpperCase();
+    if (!counts.has(campKey)) counts.set(campKey, new Map());
+    const cmap = counts.get(campKey);
+    cmap.set(s, (cmap.get(s) || 0) + 1);
+  }
+
+  return {
+    getSede(campName) {
+      const cmap = counts.get(String(campName || '').trim().toUpperCase());
+      if (cmap && cmap.size > 0) {
+        let best = '';
+        let maxN = 0;
+        for (const [k, n] of cmap.entries()) {
+          if (n > maxN) { maxN = n; best = k; }
+        }
+        if (best) return best;
+      }
+      return bestGlobal || '';
+    },
+  };
+}
+
+function patchCohorteCacheList(freshRows) {
+  const cachedEntry = apiCache.get(RESUMEN_COHORTES_CACHE_KEY);
+  if (!cachedEntry || !Array.isArray(cachedEntry.data)) return;
+  const byKey = new Map(
+    freshRows.map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
+  );
+  const updatedList = cachedEntry.data.map(row => {
+    const k = `${String(row.grupo_codigo || '').trim().toUpperCase()}|${String(row.campana || '').trim().toUpperCase()}`;
+    if (byKey.has(k)) {
+      const replacement = byKey.get(k);
+      byKey.delete(k);
+      return replacement;
+    }
+    return row;
+  });
+  byKey.forEach(r => updatedList.push(r));
+  rememberCache(RESUMEN_COHORTES_CACHE_KEY, updatedList);
 }
 
 /**
  * Actualización quirúrgica de 1 sola cohorte en v_resumen_capacitacion_cohortes (< 1 KB de Egress).
  * Evita re-descargar todas las 426 cohortes y el mapa I-OP completo tras una regularización puntual.
+ * Si la vista SQL falla (p. ej. timeout 57014), reconstruye desde capacidad_rys + nominas.sede en < 20ms.
  */
 export async function refreshResumenCohorteUnica(grupoCodigo, campana = '', { touchesIop = false } = {}) {
   if (DB_MODE !== 'supabase') return null;
@@ -8965,38 +9168,58 @@ export async function refreshResumenCohorteUnica(grupoCodigo, campana = '', { to
     query = query.eq('campana', cleanCamp);
   }
 
-  const [{ data, error }, dynamicFtesMap] = await Promise.all([
+  const [{ data, error }, dynamicFtesMap, sedeHelper] = await Promise.all([
     query,
-    fetchDynamicIopFtesMap()
+    fetchDynamicIopFtesMap(),
+    fetchDominantSedeByCohort(cleanCode, cleanCamp).catch(() => ({ getSede: () => '' })),
   ]);
 
-  if (error) {
-    console.warn('Error refreshing single cohorte:', cleanCode, error);
-    throw error;
-  }
+  let freshRows = [];
 
-  const freshRows = (data || []).map(r => mapResumenCohorteRow(r, dynamicFtesMap));
-  if (freshRows.length === 0) return [];
-
-  // Parchear caché en RAM si existe, manteniendo el resto de cohortes intactas
-  const cachedEntry = apiCache.get('v_resumen_capacitacion_cohortes_v2');
-  if (cachedEntry && Array.isArray(cachedEntry.data)) {
-    const byKey = new Map(
-      freshRows.map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
-    );
-    const updatedList = cachedEntry.data.map(row => {
-      const k = `${String(row.grupo_codigo || '').trim().toUpperCase()}|${String(row.campana || '').trim().toUpperCase()}`;
-      if (byKey.has(k)) {
-        const replacement = byKey.get(k);
-        byKey.delete(k);
-        return replacement;
-      }
-      return row;
+  if (!error && Array.isArray(data) && data.length > 0) {
+    freshRows = data.map(r => {
+      const rawSede = String(r.sede || '').trim().toUpperCase();
+      const resolvedSede = (rawSede && rawSede !== '-' && rawSede !== 'NULL')
+        ? rawSede
+        : (sedeHelper.getSede(r.campana) || rawSede || null);
+      return mapResumenCohorteRow({ ...r, sede: resolvedSede }, dynamicFtesMap);
     });
-    byKey.forEach(r => updatedList.push(r));
-    rememberCache('v_resumen_capacitacion_cohortes_v2', updatedList);
+  } else {
+    if (error) {
+      console.warn('Fallback quirúrgico capacidad_rys tras error en vista para', cleanCode, error);
+    }
+    let capQ = supabase.from('capacidad_rys').select('*').eq('codigo', cleanCode);
+    if (cleanCamp) capQ = capQ.eq('campana', cleanCamp);
+    const { data: capRows, error: capErr } = await capQ;
+    if (capErr) {
+      if (error) throw error;
+      throw capErr;
+    }
+
+    const cachedEntry = apiCache.get(RESUMEN_COHORTES_CACHE_KEY);
+    const cachedByKey = new Map(
+      (cachedEntry?.data || []).map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
+    );
+
+    freshRows = (capRows || []).map(cap => {
+      const campUpper = String(cap.campana || '').trim().toUpperCase();
+      const prev = cachedByKey.get(`${cleanCode}|${campUpper}`) || {};
+      const capSede = String(cap.sede || '').trim().toUpperCase();
+      const resolvedSede = (capSede && capSede !== '-' && capSede !== 'NULL')
+        ? capSede
+        : (sedeHelper.getSede(cap.campana) || prev.sede || null);
+      return mapResumenCohorteRow({
+        ...prev,
+        ...cap,
+        grupo_codigo: cleanCode,
+        campana: campUpper || prev.campana || null,
+        sede: resolvedSede,
+      }, dynamicFtesMap);
+    });
   }
 
+  if (freshRows.length === 0) return [];
+  patchCohorteCacheList(freshRows);
   return freshRows;
 }
 
@@ -9004,32 +9227,31 @@ export async function refreshResumenCohorteUnica(grupoCodigo, campana = '', { to
  * Cálculo Ultrarrápido de Métricas de Resumen Capacitación en Memoria (O(1) Map indexing).
  * Reutiliza postulantes y asistencias ya cargados en RAM sin consultas redundantes a Supabase.
  */
-export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postulantes = [], asistencias = []) {
+export async function calculateMetricasResumenCapacitacionFast(
+  gruposInfo,
+  postulantes = [],
+  asistencias = [],
+  { requireSourceData = false } = {},
+) {
   if (!gruposInfo || gruposInfo.length === 0) return [];
 
   // Fallback de seguridad: Si postulantes o asistencias no vienen cargados en memoria, consultar directamente a Supabase
-  let effPostulantes = postulantes;
-  let effAsistencias = asistencias;
-
-  if (DB_MODE === 'supabase') {
-    if (!effPostulantes || effPostulantes.length === 0) {
-      try {
-        effPostulantes = await fetchPostulantes({ periodoMin: '202610' });
-      } catch (e) {
-        console.warn('Error fetching postulantes fallback:', e);
-      }
-    }
-    if (!effAsistencias || effAsistencias.length === 0) {
-      try {
-        effAsistencias = await fetchAsistencias();
-      } catch (e) {
-        console.warn('Error fetching asistencias fallback:', e);
-      }
-    }
-  }
+  const handleSourceError = (source, error) => {
+    if (requireSourceData) throw error;
+    console.warn(`Error fetching ${source} fallback:`, error);
+    return [];
+  };
+  const [sourcePostulantes, sourceAsistencias, descSet] = await Promise.all([
+    DB_MODE === 'supabase' && !postulantes?.length
+      ? fetchPostulantes({ periodoMin: '202610' }).catch(error => handleSourceError('postulantes', error))
+      : postulantes ?? [],
+    DB_MODE === 'supabase' && !asistencias?.length
+      ? fetchAsistencias().catch(error => handleSourceError('asistencias', error))
+      : asistencias ?? [],
+    getDescuentosSetGlobal(),
+  ]);
 
   const norm = (val) => String(val || '').trim().toUpperCase();
-  const descSet = await getDescuentosSetGlobal();
 
   // Helper normalizadores para las 5 Llaves Compuestas
   const normSem = (val) => {
@@ -9141,8 +9363,8 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
     .toUpperCase();
 
   const grupoKeysLookup = buildGrupoCohortLookup(gruposInfo);
-  effPostulantes = (effPostulantes || []).map(n => enrichRowWithCohortKeys(n, grupoKeysLookup));
-  effAsistencias = (effAsistencias || []).map(f => enrichRowWithCohortKeys(f, grupoKeysLookup));
+  const effPostulantes = sourcePostulantes.map(n => enrichRowWithCohortKeys(n, grupoKeysLookup));
+  const effAsistencias = sourceAsistencias.map(f => enrichRowWithCohortKeys(f, grupoKeysLookup));
 
   // Indexación Multi-Nivel (5-Llaves Exactas como Nivel 1)
   const nominas5K = new Map();
@@ -9829,6 +10051,7 @@ export async function calculateMetricasResumenCapacitacionFast(gruposInfo, postu
       grupo_codigo,
       campana: campana || '',
       formador: formador || 'Sin Asignar',
+      formador_documento: grupoInfo.formador_documento,
       periodo: periodoIngresoOp || (grupoInfo.periodo ? String(grupoInfo.periodo).trim() : ''),
       periodo_ingreso_op: periodoIngresoOp,
       area_traslado: (area_traslado && String(area_traslado).trim() !== '') ? String(area_traslado).trim().toUpperCase() : (grupoInfo.area_traslado ? String(grupoInfo.area_traslado).trim().toUpperCase() : ''),

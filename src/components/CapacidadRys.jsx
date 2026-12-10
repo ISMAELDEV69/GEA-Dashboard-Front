@@ -32,6 +32,7 @@ const EMPTY_FORM = {
   semana_label: '',
   semana_trabajo: '',
   modalidad: 'PRESENCIAL',
+  sede: '',
   condicion: '',
   estado: 'PLANIFICADO',
   fecha_registro: '',
@@ -59,6 +60,7 @@ function grupoToForm(g) {
     semana_label: g.semana_label || (g.semana_trabajo ? `SEM ${g.semana_trabajo}` : ''),
     semana_trabajo: g.semana_trabajo ?? '',
     modalidad: g.modalidad || 'PRESENCIAL',
+    sede: g.sede || '',
     condicion: g.condicion || '',
     estado: g.estado || 'PLANIFICADO',
     fecha_registro: g.fecha_registro || g.fecha || '',
@@ -192,7 +194,7 @@ export default function CapacidadRys({ grupos = [], campanas = [], postulantes =
       if (fSemana !== 'TODOS' && gSemana !== fSemana) return false
 
       if (!q) return true
-      const hay = [g.codigo, g.campana, g.segmento, g.area_traslado, g.periodo, gSemana, g.modalidad, g.condicion, g.estado]
+      const hay = [g.codigo, g.campana, g.segmento, g.area_traslado, g.periodo, gSemana, g.modalidad, g.sede, g.condicion, g.estado]
         .join(' ').toUpperCase()
       return hay.includes(q)
     })

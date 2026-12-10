@@ -5,6 +5,7 @@ import ResumenRankingFormadoresView from './dashboard/ResumenRankingFormadoresVi
 import { supabase } from '../lib/supabase';
 import { 
   fetchResumenCapacitacionOptimizado,
+  fetchGrupos,
   refreshResumenCohorteUnica,
   calculateMetricasResumenCapacitacionFast, 
   parseFechaAsistencia, 
@@ -193,6 +194,7 @@ const EMPTY_FILTERS = {
   campana: [],
   grupo: [],
   estado: [],
+  formador: [],
 };
 
 const MODALIDAD_ORDER = ['PRESENCIAL', 'REMOTO', 'HIBRIDO'];
@@ -430,6 +432,72 @@ const isFormadorValido = (formador) => {
   return true;
 };
 
+const normalizeTrainerValue = (value) =>
+  String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toUpperCase();
+
+const getTrainerName = (...values) =>
+  String(values.find(value => isFormadorValido(value) && /[A-Z]/.test(normalizeTrainerValue(value))) ?? '').trim();
+
+function getCohortKey(row) {
+  const code = normalizeTrainerValue(row.grupo_codigo || row.codigo_grupo || row.codigo || row.grupo);
+  const campaign = normalizeTrainerValue(row.campana || row.campana_nombre);
+  return code && campaign ? `${code}|${campaign}` : '';
+}
+
+function resolveCohortTrainers(cohorts, groups, attendance, catalog) {
+  const trainersByDocument = new Map();
+  const documentsByName = new Map();
+  catalog.forEach(trainer => {
+    const document = normalizeTrainerValue(trainer.documento);
+    const name = getTrainerName(trainer.nombre_completo, trainer.nombres_completos, trainer.datos_completos);
+    if (!document || !name) return;
+    const key = normalizeTrainerValue(name);
+    trainersByDocument.set(document, name);
+    if (!documentsByName.has(key)) documentsByName.set(key, document);
+    else if (documentsByName.get(key) !== document) documentsByName.set(key, null);
+  });
+
+  const assignments = new Map(groups
+    .map(group => [getCohortKey(group), normalizeTrainerValue(group.formador_documento)])
+    .filter(([key, document]) => key && document));
+  const latestByCohort = new Map();
+  const cohortKeys = new Set(cohorts.map(getCohortKey).filter(Boolean));
+  const addAttendance = (key, record) => {
+    const document = normalizeTrainerValue(record.documento_formador || record.formador_documento);
+    const name = getTrainerName(record.nombre_formador, record.formador, record.usuario_formador);
+    if (!document && !name) return;
+    const date = parseFechaAsistencia(record.fecha_registro_asistencia || record.fecha_asistencia || record.fecha) || '';
+    const current = latestByCohort.get(key);
+    if (!current || date > current.date || (date === current.date && document && !current.document)) {
+      latestByCohort.set(key, { document, name, date });
+    }
+  };
+  attendance.forEach(record => {
+    const key = getCohortKey(record);
+    if (cohortKeys.has(key)) addAttendance(key, record);
+  });
+
+  return cohorts.map(cohort => {
+    const key = getCohortKey(cohort);
+    if (key && !latestByCohort.has(key)) {
+      cohort.asistencias_raw?.forEach(record => {
+        const recordKey = getCohortKey(record);
+        if (!recordKey || recordKey === key) addAttendance(key, record);
+      });
+    }
+    const recorded = latestByCohort.get(key);
+    const assignedDocument = assignments.get(key) || normalizeTrainerValue(cohort.formador_documento);
+    const cohortName = getTrainerName(cohort.formador, cohort.formador_nombre);
+    const reportedName = assignedDocument && recorded?.document !== assignedDocument
+      ? cohortName
+      : recorded?.name || cohortName;
+    const document = assignedDocument || recorded?.document || documentsByName.get(normalizeTrainerValue(reportedName));
+    const label = trainersByDocument.get(document) || reportedName;
+    const trainerKey = label ? (document ? `doc:${document}` : `nombre:${normalizeTrainerValue(label)}`) : 'sin-asignar';
+    return { ...cohort, formador: label || 'Sin asignar', trainerKey };
+  });
+}
+
 // Resuelve y formatea la fecha del último corte/registro operativo REAL de una cohorte
 const resolveUltimaFecha = (d, lastAsistenciaMap = null) => {
   if (!d) return '-';
@@ -451,7 +519,7 @@ const resolveUltimaFecha = (d, lastAsistenciaMap = null) => {
 const resolveSede = (d, sedeNominaMap = null) => {
   if (!d) return 'LIMA';
   const rawSede = String(d.sede || '').trim().toUpperCase();
-  if (rawSede && rawSede !== '-' && rawSede !== 'NULL' && rawSede !== 'LIMA') {
+  if (rawSede && rawSede !== '-' && rawSede !== 'NULL' && (d.sede_explicit || rawSede !== 'LIMA')) {
     return rawSede;
   }
   if (sedeNominaMap && sedeNominaMap.size > 0) {
@@ -483,15 +551,6 @@ export const resolveActivosActuales = (d) => {
 };
 
 // Lectura directa de BD para la pestaña Matriz (auditoría sin reglas de exclusión por área/origen)
-const getMatrizRq = (d) => {
-  if (!d) return 0;
-  if (d.raw_rq_solicitado !== undefined && d.raw_rq_solicitado !== null) {
-    return Math.max(0, Number(d.raw_rq_solicitado) || 0);
-  }
-  const raw = d.rq_solicitado ?? d.rq_ftes_solicitado ?? d.requerimiento ?? 0;
-  return Math.max(0, Number(raw) || 0);
-};
-
 const getMatrizNomina = (d) => {
   if (!d) return 0;
   if (d.raw_total_nomina !== undefined && d.raw_total_nomina !== null) {
@@ -632,55 +691,87 @@ export default function ResumenCapacitacion({
 
   const isCalculatingRef = useRef(false);
   const lastParamsRef = useRef('');
+  const sqlFailedRef = useRef(false);
 
-  // Carga y cálculo de métricas ultrarrápido (<100ms vía PostgreSQL View)
+  // Combina métricas con capacidad_rys en memoria para preservar campos editados recientemente (como sede) incluso si la vista SQL viene vacía o con caché
+  const mergeWithEffectiveGrupos = useCallback((rows, effectiveList) => {
+    if (!Array.isArray(rows) || rows.length === 0 || !Array.isArray(effectiveList) || effectiveList.length === 0) {
+      return rows || [];
+    }
+    const grpByKey = new Map();
+    for (let i = 0; i < effectiveList.length; i++) {
+      const g = effectiveList[i];
+      const code = String(g.codigo || g.grupo_codigo || '').trim().toUpperCase();
+      const camp = String(g.campana || '').trim().toUpperCase();
+      if (!code) continue;
+      grpByKey.set(`${code}|${camp}`, g);
+      if (!grpByKey.has(code)) grpByKey.set(code, g);
+    }
+    return rows.map((row) => {
+      const code = String(row.grupo_codigo || row.codigo || '').trim().toUpperCase();
+      const camp = String(row.campana || '').trim().toUpperCase();
+      const match = grpByKey.get(`${code}|${camp}`) || grpByKey.get(code);
+      if (!match) return row;
+      const capSede = String(match.sede || '').trim().toUpperCase();
+      if (capSede && capSede !== '-' && capSede !== 'NULL') {
+        return { ...row, sede: capSede, sede_explicit: true };
+      }
+      return row;
+    });
+  }, []);
+
   const loadData = useCallback(async (force = false) => {
-    const effectiveGrupos = (campanasMetas && campanasMetas.length > 0) ? campanasMetas : grupos;
-    
-    const paramsKey = `${effectiveGrupos.length}_${postulantes.length}_${asistencias.length}`;
-    if (!force && lastParamsRef.current === paramsKey && data.length > 0) return;
+    const effectiveGrupos = campanasMetas.length > 0 ? campanasMetas : grupos;
+    const paramsKey = `${grupos.length}_${campanasMetas.length}_${postulantes.length}_${asistencias.length}`;
+    if (!force && lastParamsRef.current === paramsKey) return;
     if (isCalculatingRef.current) return;
 
     isCalculatingRef.current = true;
+    lastParamsRef.current = paramsKey;
     try {
-      if (force || data.length === 0) {
+      if (data.length === 0) {
         setLoading(true);
       } else {
         setIsRefreshing(true);
       }
       setError(null);
 
-      let metricas = [];
-      // 1. Intentar carga directa y ultrarrápida desde PostgreSQL View en Supabase
-      try {
-        metricas = await fetchResumenCapacitacionOptimizado(force);
-      } catch (sqlErr) {
-        console.warn('Aviso: Fallback a cálculo en memoria por error en vista SQL:', sqlErr);
-      }
-
-      // 2. Si la vista no arrojó filas o falló, fallback seguro al cálculo cliente
-      if (!metricas || metricas.length === 0) {
-        if (effectiveGrupos && effectiveGrupos.length > 0) {
-          metricas = await calculateMetricasResumenCapacitacionFast(effectiveGrupos, postulantes, asistencias);
+      let metricas;
+      if (force || !sqlFailedRef.current) {
+        try {
+          metricas = await fetchResumenCapacitacionOptimizado(force);
+          sqlFailedRef.current = false;
+        } catch (sqlErr) {
+          sqlFailedRef.current = true;
+          console.warn('Error en la vista SQL de capacitación. Se calcularán las métricas en memoria.', sqlErr);
         }
       }
 
-      setCapacidadRys(effectiveGrupos.length > 0 ? effectiveGrupos : (metricas || []));
-      setData(metricas || []);
-      lastParamsRef.current = paramsKey;
+      if (metricas?.length) {
+        setCapacidadRys(effectiveGrupos.length > 0 ? effectiveGrupos : metricas);
+        setData(mergeWithEffectiveGrupos(metricas, effectiveGrupos));
+        return;
+      }
+
+      const sourceGroups = effectiveGrupos.length > 0 ? effectiveGrupos : await fetchGrupos();
+      metricas = await calculateMetricasResumenCapacitacionFast(sourceGroups, postulantes, asistencias, {
+        requireSourceData: true,
+      });
+      setCapacidadRys(sourceGroups);
+      setData(metricas);
     } catch (err) {
       console.error('Error loading resumen metrics:', err);
-      setError(err?.message || 'Error cargando datos de resumen');
+      setError('No se pudo cargar el resumen de capacitación. Vuelve a intentarlo desde Refrescar datos.');
     } finally {
       isCalculatingRef.current = false;
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [grupos, campanasMetas, postulantes, asistencias, data.length]);
+  }, [grupos, campanasMetas, postulantes, asistencias, data.length, mergeWithEffectiveGrupos]);
 
   useEffect(() => {
     loadData(false);
-  }, [loadData, grupos.length, campanasMetas.length, postulantes.length, asistencias.length]);
+  }, [loadData, loading, isRefreshing]);
 
   // Escuchar refresco global, mutaciones relevantes (quirúrgico por cohorte para mínimo Egress) y SWR caché
   useEffect(() => {
@@ -690,9 +781,50 @@ export default function ResumenCapacitacion({
       if (e?.detail?.reason === 'asistencia_lote') return;
       loadData(true);
     };
+    const patchRowsWithCapacidad = (prevRows, g) => {
+      if (!Array.isArray(prevRows) || prevRows.length === 0 || !g) return prevRows;
+      const code = String(g.codigo || '').trim().toUpperCase();
+      const camp = String(g.campana || '').trim().toUpperCase();
+      let changed = false;
+      const next = prevRows.map(row => {
+        const rCode = String(row.grupo_codigo || row.codigo || '').trim().toUpperCase();
+        const rCamp = String(row.campana || '').trim().toUpperCase();
+        if (rCode === code && (!camp || !rCamp || rCamp === camp)) {
+          changed = true;
+          const nextSede = g.sede ? String(g.sede).trim().toUpperCase() : null;
+          return {
+            ...row,
+            segmento: g.segmento ?? row.segmento,
+            modalidad: g.modalidad ?? row.modalidad,
+            area_traslado: g.area_traslado ?? row.area_traslado,
+            condicion: g.condicion ?? row.condicion,
+            estado: g.estado ?? row.estado,
+            semana_trabajo: g.semana_trabajo ?? row.semana_trabajo,
+            semana: g.semana_trabajo ?? row.semana,
+            semana_label: g.semana_label ?? row.semana_label,
+            rq_solicitado: g.rq_solicitado ?? row.rq_solicitado,
+            raw_rq_solicitado: g.rq_solicitado ?? row.raw_rq_solicitado,
+            rq_ftes_solicitado: g.rq_ftes_solicitado ?? row.rq_ftes_solicitado,
+            meta_dia_0: g.meta_dia_0 ?? row.meta_dia_0,
+            meta_dia_1: g.meta_dia_1 ?? row.meta_dia_1,
+            periodo: g.periodo ?? row.periodo,
+            periodo_ingreso_op: g.periodo_ingreso_op ?? row.periodo_ingreso_op,
+            periodo_rys: g.periodo_rys ?? row.periodo_rys,
+            sede: nextSede ?? row.sede,
+            ...(nextSede ? { sede_explicit: true } : {}),
+          };
+        }
+        return row;
+      });
+      return changed ? next : prevRows;
+    };
     const handleMutation = (e) => {
       const detail = e?.detail || {};
       if (detail.affectsResumen === false) return;
+      if (detail.source === 'capacidad_rys' && detail.patchedGroup) {
+        setCapacidadRys(prev => patchRowsWithCapacidad(prev, detail.patchedGroup));
+        setData(prev => patchRowsWithCapacidad(prev, detail.patchedGroup));
+      }
       clearTimeout(mutationTimer);
       mutationTimer = setTimeout(async () => {
         if (detail.grupo_codigo) {
@@ -703,10 +835,13 @@ export default function ResumenCapacitacion({
               { touchesIop: Boolean(detail.touchesIop) }
             );
             if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+              const patchedUpdatedRows = detail.source === 'capacidad_rys' && detail.patchedGroup
+                ? patchRowsWithCapacidad(updatedRows, detail.patchedGroup)
+                : updatedRows;
               setData(prev => {
                 if (!Array.isArray(prev) || prev.length === 0) return prev;
                 const byKey = new Map(
-                  updatedRows.map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
+                  patchedUpdatedRows.map(r => [`${String(r.grupo_codigo || '').trim().toUpperCase()}|${String(r.campana || '').trim().toUpperCase()}`, r])
                 );
                 let replaced = false;
                 const next = prev.map(row => {
@@ -737,9 +872,13 @@ export default function ResumenCapacitacion({
     const handleCacheRefreshed = async (e) => {
       const k = String(e?.detail?.key || '');
       if (!k.startsWith('v_resumen_capacitacion_cohortes') && k !== 'dynamic_iop_ftes_map') return;
+      if (sqlFailedRef.current) return;
       try {
         const fresh = await fetchResumenCapacitacionOptimizado(false);
-        if (Array.isArray(fresh) && fresh.length > 0) setData(fresh);
+        if (Array.isArray(fresh) && fresh.length > 0) {
+          const effectiveGrupos = (campanasMetas && campanasMetas.length > 0) ? campanasMetas : grupos;
+          setData(mergeWithEffectiveGrupos(fresh, effectiveGrupos));
+        }
       } catch {
         // fallback silencioso si falla refresh en segundo plano
       }
@@ -753,7 +892,30 @@ export default function ResumenCapacitacion({
       window.removeEventListener('gea-data-mutation', handleMutation);
       window.removeEventListener('gea-cache-refreshed', handleCacheRefreshed);
     };
-  }, [loadData]);
+  }, [loadData, campanasMetas, grupos, mergeWithEffectiveGrupos]);
+
+  const cohortsWithTrainer = useMemo(() => {
+    const assignments = campanasMetas.length ? campanasMetas : grupos.length ? grupos : capacidadRys;
+    return resolveCohortTrainers(data, assignments, asistencias, formadores);
+  }, [data, capacidadRys, campanasMetas, grupos, asistencias, formadores]);
+
+  const capacityFteByCohort = useMemo(() => {
+    const byCohort = new Map();
+    grupos.forEach(group => {
+      const key = getCohortKey(group);
+      const rawFte = group.rq_ftes_solicitado;
+      const fte = rawFte == null || String(rawFte).trim() === '' ? null : Number(rawFte);
+      if (key && Number.isFinite(fte) && fte >= 0) byCohort.set(key, fte);
+    });
+    return byCohort;
+  }, [grupos]);
+
+  const trainerLabels = useMemo(() => new Map(
+    cohortsWithTrainer
+      .filter(cohort => !cohort.is_cancelado && (isGrupoActivo(cohort) || isGrupoCerrado(cohort) || isCampanaProyectada(cohort)))
+      .map(cohort => [cohort.trainerKey, cohort.formador])
+      .sort((a, b) => a[1].localeCompare(b[1], 'es')),
+  ), [cohortsWithTrainer]);
 
   // Mapa de fecha real de último registro de asistencia por cohorte y campaña
   const lastAsistenciaMap = useMemo(() => {
@@ -864,6 +1026,7 @@ export default function ResumenCapacitacion({
       !isFilterAll(filters.campana) ||
       !isFilterAll(filters.grupo) ||
       !isFilterAll(filters.estado) ||
+      !isFilterAll(filters.formador) ||
       Boolean(searchQuery);
   }, [filters, searchQuery]);
 
@@ -887,8 +1050,9 @@ export default function ResumenCapacitacion({
     if (!isFilterAll(filters.campana)) n += filters.campana.length;
     if (!isFilterAll(filters.grupo)) n += filters.grupo.length;
     if (!isFilterAll(filters.estado)) n += filters.estado.length;
+    n += filters.formador.length;
     return n;
-  }, [filters.modalidad, filters.campana, filters.grupo, filters.estado]);
+  }, [filters.modalidad, filters.campana, filters.grupo, filters.estado, filters.formador]);
 
   const activeFilterChips = useMemo(() => {
     const chips = [];
@@ -909,6 +1073,7 @@ export default function ResumenCapacitacion({
     pushMany('modalidad', 'Modalidad', filters.modalidad);
     pushMany('campana', 'Campaña', filters.campana);
     pushMany('grupo', 'Grupo', filters.grupo);
+    pushMany('formador', 'Formador', filters.formador, key => trainerLabels.get(key) || 'Sin cohortes');
     pushMany('estado', 'Estado', filters.estado, (e) =>
       e === 'EN CURSO' ? 'EN CURSO' : e === 'CERRADO' ? 'CERRADO' : e
     );
@@ -921,7 +1086,7 @@ export default function ResumenCapacitacion({
       });
     }
     return chips;
-  }, [filters, searchQuery]);
+  }, [filters, searchQuery, trainerLabels]);
 
   // Opciones de filtros cruzados reactivos sobre el conjunto de datos calculado
   const filterOptions = useMemo(() => {
@@ -1057,7 +1222,8 @@ export default function ResumenCapacitacion({
   const filteredData = useMemo(() => {
     const isCampanaFiltered = !isFilterAll(filters.campana);
 
-    return data.filter(d => {
+    return cohortsWithTrainer.filter(d => {
+      if (!isFilterAll(filters.formador) && !filters.formador.includes(d.trainerKey)) return false;
       // Excluir grupos cancelados o inactivos (por estado o área/origen)
       if (d.is_cancelado) return false;
       const stNorm = norm(d.estado);
@@ -1131,13 +1297,14 @@ export default function ResumenCapacitacion({
       }
       return true;
     });
-  }, [data, filters, searchQuery, showAllPeriodos]);
+  }, [cohortsWithTrainer, filters, searchQuery, showAllPeriodos]);
 
   // Base sin restricción de MIN_PERIODO_CORTE para vistas Evolutivo y Ranking Formadores (cubre desde 202607)
   const evolutiveBaseData = useMemo(() => {
     const isCampanaFiltered = !isFilterAll(filters.campana);
 
-    return data.filter(d => {
+    return cohortsWithTrainer.filter(d => {
+      if (!isFilterAll(filters.formador) && !filters.formador.includes(d.trainerKey)) return false;
       if (d.is_cancelado) return false;
       const stNorm = norm(d.estado);
       const areaNorm = norm(d.area_traslado);
@@ -1184,7 +1351,7 @@ export default function ResumenCapacitacion({
       }
       return true;
     });
-  }, [data, filters, searchQuery]);
+  }, [cohortsWithTrainer, filters, searchQuery]);
 
   // Totales Scorecard
   // Totales Scorecard
@@ -1907,14 +2074,14 @@ export default function ResumenCapacitacion({
     if (filteredData.length === 0) return;
     const isMatrixExport = activeTab === 'MATRIZ_TABLA';
     const exportRows = filteredData.map(d => {
-      const req = isMatrixExport ? getMatrizRq(d) : getGrupoRq(d);
+      const req = isMatrixExport ? capacityFteByCohort.get(getCohortKey(d)) ?? null : getGrupoRq(d);
       const nomVal = isMatrixExport ? getMatrizNomina(d) : d.total_nomina;
       const d1Val = isMatrixExport ? getMatrizDia1(d) : d.asistio_dia1;
       const actVal = isMatrixExport ? getMatrizActivosActuales(d) : resolveActivosActuales(d);
       const ojtVal = isMatrixExport ? getMatrizActivosOjt(d) : d.activos_ojt;
       const desertores = Math.max(0, (d1Val || 0) - (actVal || 0) - (d.ingresos_iop || 0));
       const iopFtes = d.ingresos_iop_ftes !== undefined ? Number(d.ingresos_iop_ftes) : Number(d.ingresos_iop || 0);
-      const pctCumpl = req > 0 ? `${Math.round((iopFtes / req) * 100)}%` : (iopFtes > 0 ? '100%' : '0%');
+      const pctCumpl = req === null ? null : req > 0 ? `${Math.round((iopFtes / req) * 100)}%` : (iopFtes > 0 ? '100%' : '0%');
 
       return {
         'Periodo': d.periodo,
@@ -1928,7 +2095,7 @@ export default function ResumenCapacitacion({
         'Campaña': d.campana,
         'Grupo (GPE)': d.grupo_codigo,
         'Fecha Inicio OJT': d.fecha_inicio_ojt,
-        'RQ Solicitado': req,
+        [isMatrixExport ? 'RQ (FTE)' : 'RQ Solicitado']: req,
         'Total Nómina': nomVal,
         'Asistió Día 1 (Efectivo)': d1Val,
         'Activos (Últ. Corte)': actVal,
@@ -1960,8 +2127,10 @@ export default function ResumenCapacitacion({
                 Dotación
               </span>
             </div>
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
-              Conversión, retención y cumplimiento · {filteredData.length} {filteredData.length === 1 ? 'cohorte' : 'cohortes'}
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5 truncate" aria-live="polite">
+              {loading ? 'Cargando cohortes…' : (
+                <>Conversión, retención y cumplimiento · {filteredData.length} {filteredData.length === 1 ? 'cohorte' : 'cohortes'}</>
+              )}
             </p>
           </div>
         </div>
@@ -2136,6 +2305,14 @@ export default function ResumenCapacitacion({
           <div className="px-3 pb-3 pt-0 border-t border-[var(--border-subtle)]">
             <div className="pt-3 flex flex-wrap items-end gap-2.5">
               <MultiSelectFilter
+                label="Formador"
+                allLabel="Todos los formadores"
+                options={[...trainerLabels.keys()]}
+                values={filters.formador}
+                onChange={(formador) => setFilters((f) => ({ ...f, formador }))}
+                formatOption={(key) => trainerLabels.get(key) || 'Sin cohortes'}
+              />
+              <MultiSelectFilter
                 label="Modalidad"
                 allLabel="Todas las Modalidades"
                 options={filterOptions.modalidades}
@@ -2195,14 +2372,15 @@ export default function ResumenCapacitacion({
       </div>
 
 
-      {loading ? (
-        <ViewLoadingSkeleton />
-      ) : error ? (
-        <div className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl text-center text-rose-400">
+      {error && (
+        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 p-6 rounded-2xl text-center text-[var(--status-b-text)]">
           <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-80" />
           <p className="font-bold">{error}</p>
         </div>
-      ) : activeTab === 'DASHBOARD' ? (
+      )}
+      {loading ? (
+        <ViewLoadingSkeleton />
+      ) : error && !data.length ? null : activeTab === 'DASHBOARD' ? (
         <>
           {/* ── SCORECARD: 4 KPIs unificados ── */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -2759,7 +2937,7 @@ export default function ResumenCapacitacion({
                   <th className="py-3 px-3">Local / Sede</th>
                   <th className="py-3 px-2 text-center">Semana</th>
                   <th className="py-3 px-3 text-center">Últ. Registro</th>
-                  <th className="py-3 px-2 text-right">RQ</th>
+                  <th className="py-3 px-2 text-right" title="RQ en FTE registrado en Capacidad R&S">RQ (FTE)</th>
                   <th className="py-3 px-2 text-right">Nómina</th>
                   <th className="py-3 px-2 text-right">Día 1</th>
                   <th className="py-3 px-2 text-right text-cyan-400 font-bold" title="Asesores activos al último corte de asistencia sin pase I-OP">Activos (Últ. Corte)</th>
@@ -2771,7 +2949,7 @@ export default function ResumenCapacitacion({
               <tbody key={`matrix_${filters.periodo.join('|')}_${filters.semana.join('|')}_${filters.segmento.join('|')}_${filters.modalidad.join('|')}_${filters.campana.join('|')}_${filters.grupo.join('|')}_${filters.estado.join('|')}_${searchQuery}`} className="divide-y divide-[var(--border-subtle)]">
                 {filteredData.map((d, i) => {
                   const areaNorm = String(d.area_traslado || '').trim().toUpperCase();
-                  const req = getMatrizRq(d);
+                  const req = capacityFteByCohort.get(getCohortKey(d));
                   const nominaVal = getMatrizNomina(d);
                   const dia1Val = getMatrizDia1(d);
                   const activosVal = getMatrizActivosActuales(d);
@@ -2839,7 +3017,9 @@ export default function ResumenCapacitacion({
                           );
                         })()}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-[var(--text-secondary)]">{req}</td>
+                      <td className="py-2.5 px-2 text-right font-mono text-[var(--text-secondary)]">
+                        {req === undefined ? '—' : String(req).replace('.', ',')}
+                      </td>
                       <td className="py-2.5 px-2 text-right font-mono text-sky-400 font-bold">
                         {nominaVal}
                       </td>

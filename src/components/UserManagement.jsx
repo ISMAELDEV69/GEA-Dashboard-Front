@@ -5,7 +5,7 @@ import {
   Crown, Mail, Lock, TrendingUp, BookOpen, Briefcase, Key, CheckSquare, HeartHandshake, GraduationCap
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { createUserAccount, adminResetUserPassword, updateUserRole, getEquipoReclutamiento, getEquipoFormacion, updateEquipoFormacion, updateEquipoReclutamiento, fetchAppRoles } from '../lib/dataService'
+import { createUserAccount, adminResetUserPassword, updateUserRole, getEquipoReclutamiento, getEquipoFormacion, updateEquipoFormacion, updateEquipoReclutamiento, fetchAppRoles, fetchCampanas } from '../lib/dataService'
 import { SEGMENTOS_SIU } from '../lib/capacidadRysSync'
 import PageLayout from './ui/PageLayout'
 import PageHeader from './ui/PageHeader'
@@ -59,6 +59,8 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
   const [showReset,  setShowReset]  = useState(null) // Holds perfil object to reset password
   const [showEditRole, setShowEditRole] = useState(null) // Holds perfil object to change role
   const [filterRol,  setFilterRol]  = useState('all')
+  const [filterEquipo, setFilterEquipo] = useState('all')
+  const [campanasCatalog, setCampanasCatalog] = useState([])
   const [appRoles, setAppRoles] = useState([])
 
   const isAdmin = currentRole === 'admin'
@@ -95,16 +97,30 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
   const loadData = async () => {
     setLoading(true)
     try {
-      const [formacionData, reclutamientoData, perfilesData, rolesData] = await Promise.all([
+      const fetchPerfilesSafe = async () => {
+        const ext = await supabase
+          .from('perfiles')
+          .select('id, nombre, rol, segmento, tipo_usuario, documento, empresa_externa, estado_acceso, created_at')
+          .order('created_at', { ascending: false })
+        if (!ext.error) return ext
+        return supabase
+          .from('perfiles')
+          .select('id, nombre, rol, segmento, created_at')
+          .order('created_at', { ascending: false })
+      }
+
+      const [formacionData, reclutamientoData, perfilesData, rolesData, campData] = await Promise.all([
         getEquipoFormacion(),
         getEquipoReclutamiento(),
-        supabase.from('perfiles').select('id, nombre, rol, segmento, created_at').order('created_at', { ascending: false }),
-        fetchAppRoles()
+        fetchPerfilesSafe(),
+        fetchAppRoles(),
+        fetchCampanas().catch(() => [])
       ])
 
       const profiles = perfilesData.data || []
       setPerfiles(profiles)
       setAppRoles(rolesData || [])
+      setCampanasCatalog(Array.isArray(campData) ? campData : [])
 
       const { data: { session } } = await supabase.auth.getSession()
       const currentUserId = session?.user?.id
@@ -125,6 +141,7 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
 
       const listF = formacionData.map(e => {
         const perfil = profiles.find(p => {
+          if (e.user_id && p.id === e.user_id) return true
           if (!p.nombre) return false
           const pNom = normalize(p.nombre)
           const byUser = e.usuario_alix && pNom === normalize(e.usuario_alix)
@@ -133,12 +150,16 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
           return byUser || byName
         }) || null
         if (perfil) matchedProfileIds.add(perfil.id)
+        const displayName = e.datos_completos || `${e.nombres_completos || ''} ${e.apellido_paterno || ''} ${e.apellido_materno || ''}`.trim().replace(/\s+/g, ' ')
         return {
           _key: 'F_' + e.documento,
           documento: e.documento,
-          nombres: `${e.apellido_paterno || ''} ${e.apellido_materno || ''} ${e.nombres_completos || ''}`.trim().replace(/\\s+/g, ' '),
+          nombres: displayName,
           cargo: e.cargo_funcional,
           equipo: 'Formación',
+          segmento: e.segmento || perfil?.segmento || '',
+          campana: e.campana || e.subcampana || '',
+          sede: e.sede || '',
           usuario: e.usuario_alix || '',
           estado: e.estado,
           perfil,
@@ -148,6 +169,7 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
       
       const listR = reclutamientoData.map(e => {
         const perfil = profiles.find(p => {
+          if (e.user_id && p.id === e.user_id) return true
           if (!p.nombre) return false
           const pNom = normalize(p.nombre)
           const byUser = e.alix && pNom === normalize(e.alix)
@@ -159,9 +181,12 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
         return {
           _key: 'R_' + e.documento,
           documento: e.documento,
-          nombres: `${e.apellido_paterno || ''} ${e.apellido_materno || ''} ${e.nombres_completos || ''}`.trim().replace(/\\s+/g, ' '),
+          nombres: `${e.apellido_paterno || ''} ${e.apellido_materno || ''} ${e.nombres_completos || ''}`.trim().replace(/\s+/g, ' '),
           cargo: e.cargo,
           equipo: 'Reclutamiento',
+          segmento: '',
+          campana: '',
+          sede: '',
           usuario: e.alix || '',
           estado: e.estado,
           perfil,
@@ -169,15 +194,18 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
         }
       })
 
-      // Add orphaned profiles (users created in auth but not in HR tables)
+      // Perfiles sin coincidencia en HR (Externos o usuarios creados solo en auth)
       const listOrphans = profiles.filter(p => !matchedProfileIds.has(p.id)).map(p => ({
         _key: `perfil_${p.id}`,
-        documento: '—',
+        documento: p.documento || '—',
         nombres: cleanNamePart(p.nombre) || 'Desconocido',
-        cargo: '—',
+        cargo: p.empresa_externa ? `Externo · ${p.empresa_externa}` : '—',
         equipo: 'Externa / Otros',
+        segmento: p.segmento || '',
+        campana: '',
+        sede: '',
         usuario: p.id === currentUserId && currentUserEmailPrefix ? currentUserEmailPrefix : p.nombre,
-        estado: 'ACTIVO',
+        estado: p.estado_acceso || 'ACTIVO',
         perfil: p,
         raw: null
       }))
@@ -234,10 +262,13 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
     const matchSearch = !search ||
       e.nombres?.toLowerCase().includes(search.toLowerCase()) ||
       e.documento?.toLowerCase().includes(search.toLowerCase()) ||
-      e.usuario?.toLowerCase().includes(search.toLowerCase())
+      e.usuario?.toLowerCase().includes(search.toLowerCase()) ||
+      e.segmento?.toLowerCase().includes(search.toLowerCase()) ||
+      e.campana?.toLowerCase().includes(search.toLowerCase())
       
     const matchRol = filterRol === 'all' || e.perfil?.rol === filterRol
-    return matchSearch && matchRol
+    const matchEquipo = filterEquipo === 'all' || e.equipo === filterEquipo
+    return matchSearch && matchRol && matchEquipo
   })
 
   const counts = appRoles.reduce((acc, r) => {
@@ -270,14 +301,24 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
                 : "Directorio de usuarios"
         }
         actions={
-          isAdmin ? (
-            <button
-              onClick={() => setShowCreate({ equipo: 'Externa / Otros', nombres: '', documento: '—' })}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 text-white font-bold text-sm shadow-md hover:bg-indigo-600 transition-colors"
-            >
-              <UserPlus size={16} /> Agregar Usuario Externo
-            </button>
-          ) : null
+          <div className="flex flex-wrap items-center gap-2">
+            {(isAdmin || isCapaCoordinator) && (
+              <button
+                onClick={() => setShowCreate({ equipo: 'Formación', nombres: '', documento: '', _isNewMember: true })}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 text-white font-bold text-sm shadow-md hover:bg-emerald-600 transition-colors"
+              >
+                <GraduationCap size={16} /> Nuevo Capacitador + Usuario
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                onClick={() => setShowCreate({ equipo: 'Externa / Otros', nombres: '', documento: '—', _isNewMember: true })}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 text-white font-bold text-sm shadow-md hover:bg-indigo-600 transition-colors"
+              >
+                <UserPlus size={16} /> Agregar Usuario Externo
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -305,15 +346,37 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
         })}
       </div>
 
-      {/* ── Search ── */}
-      <div className="relative">
-        <Search size={15} className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-muted)]" />
-        <input
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          placeholder="Buscar por nombre, DNI o usuario..."
-          className="form-input w-full pl-11 pr-4 py-3 rounded-2xl text-sm"
-        />
+      {/* ── Search & Equipo Filter ── */}
+      <div className="flex flex-col md:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search size={15} className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-muted)]" />
+          <input
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Buscar por nombre, DNI, segmento, campaña o usuario..."
+            className="form-input w-full pl-11 pr-4 py-3 rounded-2xl text-sm"
+          />
+        </div>
+        <div className="flex items-center gap-1.5 bg-[var(--bg-surface)] p-1.5 rounded-2xl border border-[var(--border-subtle)]">
+          {[
+            { id: 'all', label: 'Todos' },
+            { id: 'Formación', label: 'Capacitación' },
+            { id: 'Reclutamiento', label: 'Reclutamiento' },
+            { id: 'Externa / Otros', label: 'Externos' },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              onClick={() => setFilterEquipo(tab.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                filterEquipo === tab.id
+                  ? 'bg-[var(--accent)] text-white shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* ── User List ── */}
@@ -362,9 +425,21 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
                   {/* Cargo & Equipo */}
                   <div className="min-w-0">
                     <p className="text-xs font-semibold truncate text-[var(--text-primary)]">{emp.cargo || '—'}</p>
-                    <span className="text-[10px] text-[var(--text-muted)] border rounded px-1.5 py-0.5 mt-1 inline-block" style={{ borderColor: 'var(--border-subtle)' }}>
-                      {emp.equipo}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1 mt-1">
+                      <span className="text-[10px] text-[var(--text-muted)] border rounded px-1.5 py-0.5 inline-block" style={{ borderColor: 'var(--border-subtle)' }}>
+                        {emp.equipo}
+                      </span>
+                      {emp.segmento && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                          {emp.segmento}
+                        </span>
+                      )}
+                      {emp.campana && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 truncate max-w-[160px]" title={emp.campana}>
+                          {emp.campana}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Rol (si tiene cuenta) */}
@@ -490,6 +565,7 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
           employee={showCreate} 
           appRoles={assignableAppRoles} 
           currentRole={currentRole}
+          campanasCatalog={campanasCatalog}
           onCreated={loadData} 
           onClose={() => setShowCreate(null)} 
         />
@@ -517,22 +593,41 @@ export default function UserManagement({ navPermissions = [], currentRole = 'adm
 // ─────────────────────────────────────────────────────────────────────────────
 // CreateUserModal
 // ─────────────────────────────────────────────────────────────────────────────
-function CreateUserModal({ employee, appRoles, currentRole, onClose, onCreated }) {
-  const [usuario,  setUsuario]  = useState('')
+function CreateUserModal({ employee, appRoles, currentRole, campanasCatalog = [], onClose, onCreated }) {
+  const isNewCapaMember = Boolean(employee?._isNewMember && employee?.equipo === 'Formación')
+  const isExternal = employee?.equipo === 'Externa / Otros'
+
+  const [usuario,  setUsuario]  = useState(employee?.usuario || '')
   const [password, setPassword] = useState('')
 
   const defaultInitialRole = useMemo(() => {
-    if (['coordinador_rys', 'jefe_rys'].includes(currentRole)) return 'reclutador'
-    if (['coordinador_capacitacion', 'jefe_capacitacion'].includes(currentRole)) return 'formador'
+    if (employee?.equipo === 'Formación' || ['coordinador_capacitacion', 'jefe_capacitacion'].includes(currentRole)) return 'formador'
+    if (employee?.equipo === 'Reclutamiento' || ['coordinador_rys', 'jefe_rys'].includes(currentRole)) return 'reclutador'
     return appRoles[0]?.id || 'visor'
-  }, [currentRole, appRoles])
+  }, [currentRole, appRoles, employee?.equipo])
 
   const [rol,      setRol]      = useState(defaultInitialRole)
-  const [segmento, setSegmento] = useState(SEGMENTOS_SIU[0])
+  const [segmento, setSegmento] = useState(employee?.segmento || SEGMENTOS_SIU[0])
+  const [campana,  setCampana]  = useState(employee?.campana || '')
+  const [sede,     setSede]     = useState(employee?.sede || 'LIMA')
+  const [cargoFunc, setCargoFunc] = useState(employee?.cargo || 'FORMADOR')
+  const [documento, setDocumento] = useState(employee?.documento && employee.documento !== '—' ? employee.documento : '')
+  const [empresaExterna, setEmpresaExterna] = useState('')
   const [loading,  setLoading]  = useState(false)
   const [error,    setError]    = useState(null)
   const [success,  setSuccess]  = useState(false)
   const [externalName, setExternalName] = useState('')
+
+  const filteredCampanas = useMemo(() => {
+    const segUp = String(segmento || '').trim().toUpperCase()
+    const names = new Set()
+    ;(campanasCatalog || []).forEach(c => {
+      if (!c?.nombre) return
+      const cSeg = String(c.segmento || '').trim().toUpperCase()
+      if (!segUp || !cSeg || cSeg === segUp) names.add(String(c.nombre).trim().toUpperCase())
+    })
+    return Array.from(names).sort()
+  }, [campanasCatalog, segmento])
 
   const handleCreate = async (e) => {
     e.preventDefault()
@@ -540,25 +635,63 @@ function CreateUserModal({ employee, appRoles, currentRole, onClose, onCreated }
       setError("Debe ingresar un usuario")
       return
     }
+    if (isNewCapaMember && (!documento.trim() || !externalName.trim())) {
+      setError("Para registrar en Equipo de Formación debes ingresar DNI y Nombre completo.")
+      return
+    }
     setLoading(true)
     setError(null)
     try {
       const cleanUser = usuario.trim()
       const generatedEmail = `${cleanUser.toLowerCase()}@gea.com`
-      const displayName = employee.equipo === 'Externa / Otros' ? externalName.trim() : cleanUser
-      
-      // Crear en supabase
-      const resUser = await createUserAccount({ email: generatedEmail, password, nombre: displayName, rol })
-      
-      if ((rol === 'supervisor_capacitacion' || rol === 'coordinador_capacitacion') && resUser?.id) {
-        await supabase.from('perfiles').update({ segmento: segmento || null }).eq('id', resUser.id)
-      }
+      const displayName = (isExternal || isNewCapaMember) ? externalName.trim() : (employee.nombres || cleanUser)
+      const tipoUsuario = employee.equipo === 'Formación'
+        ? 'CAPACITACION'
+        : employee.equipo === 'Reclutamiento'
+          ? 'RECLUTAMIENTO'
+          : 'EXTERNO'
+      const targetDoc = (isNewCapaMember || isExternal) ? documento.trim() : employee.documento
 
-      // Actualizar tabla de recursos humanos correspondiente
-      if (employee.equipo === 'Formación') {
-        await updateEquipoFormacion(employee.documento, { usuario_alix: cleanUser })
-      } else if (employee.equipo === 'Reclutamiento') {
-        await updateEquipoReclutamiento(employee.documento, { alix: cleanUser })
+      const resUser = await createUserAccount({
+        email: generatedEmail,
+        password,
+        nombre: isExternal ? displayName : cleanUser,
+        rol,
+        tipo_usuario: tipoUsuario,
+        documento: targetDoc,
+        segmento: employee.equipo === 'Formación' || rol === 'supervisor_capacitacion' || rol === 'coordinador_capacitacion' ? (segmento || null) : null,
+        campana: employee.equipo === 'Formación' ? (campana || null) : null,
+        sede: employee.equipo === 'Formación' ? (sede || null) : null,
+        cargo_funcional: employee.equipo === 'Formación' ? (cargoFunc || 'FORMADOR') : null,
+        empresa_externa: isExternal ? empresaExterna.trim() : null,
+        usuario_alix: cleanUser,
+      })
+
+      // Refuerzo de nombres completos cuando es nuevo miembro de Formación
+      if (isNewCapaMember && targetDoc && externalName.trim()) {
+        await updateEquipoFormacion(targetDoc, {
+          nombres_completos: externalName.trim().toUpperCase(),
+          user_id: resUser?.id || null,
+          usuario_alix: cleanUser,
+          segmento: segmento || null,
+          campana: campana || null,
+          subcampana: campana || null,
+          sede: sede || 'LIMA',
+          cargo_funcional: cargoFunc || 'FORMADOR',
+          cargo_contractual: cargoFunc || 'FORMADOR',
+        }).catch(() => {})
+      } else if (employee.equipo === 'Formación' && targetDoc && targetDoc !== '—') {
+        await updateEquipoFormacion(targetDoc, {
+          usuario_alix: cleanUser,
+          ...(resUser?.id ? { user_id: resUser.id } : {}),
+          ...(segmento ? { segmento } : {}),
+          ...(campana ? { campana, subcampana: campana } : {}),
+        })
+      } else if (employee.equipo === 'Reclutamiento' && targetDoc && targetDoc !== '—') {
+        await updateEquipoReclutamiento(targetDoc, {
+          alix: cleanUser,
+          ...(resUser?.id ? { user_id: resUser.id } : {}),
+        })
       }
 
       setSuccess(true)
@@ -575,15 +708,19 @@ function CreateUserModal({ employee, appRoles, currentRole, onClose, onCreated }
 
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-      <Card className="w-full max-w-md animate-fadeIn shadow-2xl" noPadding>
-        <div className="flex items-center justify-between p-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <Card className="w-full max-w-md max-h-[92vh] overflow-y-auto animate-fadeIn shadow-2xl" noPadding>
+        <div className="flex items-center justify-between p-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] sticky top-0 z-10">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20">
               <UserPlus size={17} className="text-indigo-500 dark:text-indigo-400" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-[var(--text-primary)]">Asignar Acceso</h3>
-              <p className="text-[11px] text-[var(--text-muted)]">Crear credenciales para el empleado</p>
+              <h3 className="text-sm font-black text-[var(--text-primary)]">
+                {isNewCapaMember ? 'Nuevo Capacitador + Usuario' : isExternal ? 'Nuevo Usuario Externo' : 'Asignar Acceso'}
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {isNewCapaMember ? 'Se guarda directamente en equipo_formacion + acceso' : 'Crear credenciales para el empleado'}
+              </p>
             </div>
           </div>
           <button onClick={onClose} className="p-2 rounded-xl transition-all hover:bg-[var(--bg-muted)] text-[var(--text-muted)]">
@@ -610,17 +747,91 @@ function CreateUserModal({ employee, appRoles, currentRole, onClose, onCreated }
           )}
 
           {/* Datos del empleado */}
-          {employee.equipo === 'Externa / Otros' ? (
-            <div>
-              <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1.5">Nombre Completo del Usuario Externo</label>
-              <input
-                type="text"
-                required
-                value={externalName}
-                onChange={e => setExternalName(e.target.value)}
-                placeholder="ej. Juan Pérez"
-                className="form-input w-full px-4 py-2.5 rounded-xl text-sm mb-2"
-              />
+          {isNewCapaMember ? (
+            <div className="space-y-3 p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1">DNI / Documento</label>
+                  <input
+                    type="text"
+                    required
+                    value={documento}
+                    onChange={e => setDocumento(e.target.value)}
+                    placeholder="ej. 45678912"
+                    className="form-input w-full px-3 py-2 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1">Sede</label>
+                  <input
+                    type="text"
+                    value={sede}
+                    onChange={e => setSede(e.target.value)}
+                    placeholder="LIMA / ATE / JOCKEY"
+                    className="form-input w-full px-3 py-2 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1">Nombre Completo del Capacitador</label>
+                <input
+                  type="text"
+                  required
+                  value={externalName}
+                  onChange={e => setExternalName(e.target.value)}
+                  placeholder="ej. JUAN CARLOS PEREZ GOMEZ"
+                  className="form-input w-full px-3 py-2 rounded-xl text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1">Cargo Funcional</label>
+                <select
+                  value={cargoFunc}
+                  onChange={e => setCargoFunc(e.target.value)}
+                  className="form-input w-full px-3 py-2 rounded-xl text-xs"
+                >
+                  <option value="FORMADOR">FORMADOR</option>
+                  <option value="SUPERVISOR">SUPERVISOR</option>
+                  <option value="COORDINADOR">COORDINADOR</option>
+                  <option value="JEFATURA">JEFATURA</option>
+                </select>
+              </div>
+            </div>
+          ) : isExternal ? (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1.5">Nombre Completo del Usuario Externo</label>
+                <input
+                  type="text"
+                  required
+                  value={externalName}
+                  onChange={e => setExternalName(e.target.value)}
+                  placeholder="ej. Juan Pérez"
+                  className="form-input w-full px-4 py-2.5 rounded-xl text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1">DNI / CE (opcional)</label>
+                  <input
+                    type="text"
+                    value={documento}
+                    onChange={e => setDocumento(e.target.value)}
+                    placeholder="ej. 12345678"
+                    className="form-input w-full px-3 py-2 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-[var(--text-secondary)] mb-1">Empresa / Área Externa</label>
+                  <input
+                    type="text"
+                    value={empresaExterna}
+                    onChange={e => setEmpresaExterna(e.target.value)}
+                    placeholder="ej. CLARO / AUDITORÍA"
+                    className="form-input w-full px-3 py-2 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
             </div>
           ) : (
             <div className="p-3 bg-[var(--bg-muted)] border border-[var(--border-subtle)] rounded-xl space-y-1">
@@ -674,24 +885,44 @@ function CreateUserModal({ employee, appRoles, currentRole, onClose, onCreated }
             </div>
           </div>
 
-          {/* Selector de Segmento para Supervisor y Coordinador de Capacitación */}
-          {(rol === 'supervisor_capacitacion' || rol === 'coordinador_capacitacion') && (
-            <div className="p-3.5 rounded-xl bg-teal-500/10 border border-teal-500/30 space-y-2 animate-fadeIn">
-              <label className="block text-xs font-black text-teal-300">
-                Segmento Asignado:
-              </label>
-              <select
-                value={segmento}
-                onChange={e => setSegmento(e.target.value)}
-                className="form-input w-full px-3 py-2 rounded-lg text-xs font-bold bg-[var(--bg-surface)] text-[var(--text-primary)] border border-teal-500/40"
-              >
-                <option value="">(Todos los Segmentos - Global)</option>
-                {SEGMENTOS_SIU.map(s => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
+          {/* Segmento y Campaña para Capacitación (Formación, Supervisores y Coordinadores) */}
+          {(employee?.equipo === 'Formación' || rol === 'supervisor_capacitacion' || rol === 'coordinador_capacitacion') && (
+            <div className="p-3.5 rounded-xl bg-teal-500/10 border border-teal-500/30 space-y-2.5 animate-fadeIn">
+              <div>
+                <label className="block text-xs font-black text-teal-300 mb-1">
+                  Segmento Asignado:
+                </label>
+                <select
+                  value={segmento}
+                  onChange={e => setSegmento(e.target.value)}
+                  className="form-input w-full px-3 py-2 rounded-lg text-xs font-bold bg-[var(--bg-surface)] text-[var(--text-primary)] border border-teal-500/40"
+                >
+                  <option value="">(Todos los Segmentos - Global)</option>
+                  {SEGMENTOS_SIU.map(s => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+              {employee?.equipo === 'Formación' && (
+                <div>
+                  <label className="block text-xs font-black text-teal-300 mb-1">
+                    Campaña / Subcampaña en Capacitación:
+                  </label>
+                  <input
+                    type="text"
+                    list="um-campanas-list"
+                    value={campana}
+                    onChange={e => setCampana(e.target.value)}
+                    placeholder="ej. RETENCIONES INBOUND"
+                    className="form-input w-full px-3 py-2 rounded-lg text-xs font-bold bg-[var(--bg-surface)] text-[var(--text-primary)] border border-teal-500/40"
+                  />
+                  <datalist id="um-campanas-list">
+                    {filteredCampanas.map(c => <option key={c} value={c} />)}
+                  </datalist>
+                </div>
+              )}
               <p className="text-[10px] text-teal-400/80">
-                Opcional: Si se deja en global, tendrá visibilidad sobre todas las campañas y formadores.
+                Se guardará directamente en la tabla única de Capacitación (equipo_formacion).
               </p>
             </div>
           )}

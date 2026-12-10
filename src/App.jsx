@@ -453,12 +453,44 @@ export default function App() {
       loadAllData({ silent: true })
       if (hasLoadedHeavyRef.current) {
         invalidateCache('asistencias')
-        const a = await fetchAsistencias({ since: '2026-10-01' }).catch(() => null)
+        invalidateCache('grupos_con_metas')
+        const [a, cm] = await Promise.all([
+          fetchAsistencias({ since: '2026-10-01' }).catch(() => null),
+          fetchGruposConMetas().catch(() => null)
+        ])
         if (Array.isArray(a)) setAsistencias(a)
+        if (Array.isArray(cm) && cm.length > 0) setCampanasMetas(cm)
       }
+    }
+    const patchGroupListInPlace = (list, g) => {
+      if (!Array.isArray(list) || list.length === 0 || !g) return list
+      const code = String(g.codigo || '').trim().toUpperCase()
+      const camp = String(g.campana || '').trim().toUpperCase()
+      let matched = false
+      const next = list.map(item => {
+        const iCode = String(item.codigo || item.grupo_codigo || '').trim().toUpperCase()
+        const iCamp = String(item.campana || '').trim().toUpperCase()
+        if (iCode === code && (!camp || !iCamp || iCamp === camp)) {
+          matched = true
+          return {
+            ...item,
+            ...g,
+            codigo: item.codigo || code,
+            campana: g.campana || item.campana,
+            ...(g.sede ? { sede: g.sede, sede_explicit: true } : { sede: null, sede_explicit: false }),
+          }
+        }
+        return item
+      })
+      return matched ? next : [...list, { ...g, ...(g.sede ? { sede_explicit: true } : {}) }]
     }
     const handleDataMutation = (e) => {
       const detail = e?.detail || {}
+      if (detail.source === 'capacidad_rys' && detail.patchedGroup) {
+        setGrupos(prev => patchGroupListInPlace(prev, detail.patchedGroup))
+        setCampanasMetas(prev => patchGroupListInPlace(prev, detail.patchedGroup))
+        return
+      }
       // Las mutaciones puntuales por cohorte (asistencia/nómina) se refrescan quirúrgicamente en cada vista sin re-descargar 100k+ asistencias ni catálogos
       if (!detail.requireFullReload && (detail.grupo_codigo || detail.source === 'asistencia_lote' || detail.source === 'nomina_edit')) {
         return
@@ -728,7 +760,7 @@ export default function App() {
                       {/* 1. Resumen Capacitación (Looker Studio) */}
                       <KeepAliveView viewId="resumen_capacitacion" activeView={activeView}>
                         {navItems.some(i => i.id === 'resumen_capacitacion') && (
-                          <ResumenCapacitacion grupos={campanasMetas.length > 0 ? campanasMetas : grupos} campanasMetas={campanasMetas} postulantes={postulantes} asistencias={asistencias} formadores={formadores} />
+                          <ResumenCapacitacion grupos={grupos} campanasMetas={campanasMetas} postulantes={postulantes} asistencias={asistencias} formadores={formadores} />
                         )}
                       </KeepAliveView>
 

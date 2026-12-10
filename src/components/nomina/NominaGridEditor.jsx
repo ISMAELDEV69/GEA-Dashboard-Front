@@ -449,7 +449,7 @@ export default function NominaGridEditor({
     setCandidateSaveFeedback(null)
   }
 
-  const RESUMEN_RELEVANT_KEYS = new Set(['condicion', 'dia_0', 'dia_1', 'estado', 'activo', 'documento', 'grupo_codigo', 'campana', 'modalidad'])
+  const RESUMEN_RELEVANT_KEYS = new Set(['condicion', 'dia_0', 'dia_1', 'estado', 'activo', 'documento', 'grupo_codigo', 'campana', 'modalidad', 'sede'])
   const IOP_RELEVANT_KEYS = new Set(['condicion', 'documento', 'activo', 'estado'])
 
   const notifyNominaMutation = (changedKeys = [], extraCaches = []) => {
