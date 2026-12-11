@@ -6114,27 +6114,25 @@ export async function autoApproveExpiredDescuentos() {
   try {
     const { data, error } = await supabase
       .from('descuentos')
-      .select('id, dni_ce, fecha_registro, fecha_baja, procede, autoriza_rys')
+      .select('id, fecha_registro, procede, autoriza_rys')
       .or('procede.eq.PENDIENTE,procede.is.null,autoriza_rys.eq.PENDIENTE,autoriza_rys.is.null');
 
     if (error || !data || data.length === 0) return { approved: 0 };
 
     const now = new Date();
     const expiredIds = [];
-    const expiredItems = [];
 
     for (const row of data) {
       if (row.procede === 'NO PROCEDE' || row.autoriza_rys === 'NO') continue;
       // El plazo de 48h hábiles de respuesta corre desde fecha_registro (momento en que Capas envió)
-      const regTime = row.fecha_registro || row.created_at;
+      const regTime = row.fecha_registro;
       if (isDescuentoVencido48h(regTime, now)) {
         expiredIds.push(row.id);
-        if (row.dni_ce) expiredItems.push({ dni_ce: row.dni_ce, grupo_cap: row.grupo_cap });
       }
     }
 
     if (expiredIds.length > 0) {
-      const { error: updErr } = await supabase
+      const { data: approvedRows, error: updErr } = await supabase
         .from('descuentos')
         .update({
           autoriza_rys: 'SI',
@@ -6143,19 +6141,22 @@ export async function autoApproveExpiredDescuentos() {
           procede: 'PROCEDE',
           fuera_de_plazo: 'SI'
         })
-        .in('id', expiredIds);
+        .in('id', expiredIds)
+        .or('procede.eq.PENDIENTE,procede.is.null')
+        .select('id, dni_ce, grupo_cap');
 
       if (updErr) {
         console.warn('Error al auto-aprobar descuentos por 48h hábiles:', updErr);
-      } else {
-        if (expiredItems.length > 0) {
-          syncApprovedDescuentosToConsolidado(expiredItems).catch(() => {});
-        }
+        return { approved: 0 };
+      }
+      if (approvedRows.length > 0) {
+        const approvedItems = approvedRows.filter(row => row.dni_ce);
+        if (approvedItems.length > 0) syncApprovedDescuentosToConsolidado(approvedItems).catch(() => {});
         invalidateCache('descuentos_set_global');
         invalidateCache('all_descuentos_bi');
         invalidateCache('mis_descuentos_user');
       }
-      return { approved: expiredIds.length, expiredIds };
+      return { approved: approvedRows.length, expiredIds: approvedRows.map(row => row.id) };
     }
   } catch (err) {
     console.error('Error en autoApproveExpiredDescuentos:', err);
@@ -12021,6 +12022,34 @@ export async function fetchNotificaciones({ rol = 'admin', limit = 40 } = {}) {
   initLocalStorageDb();
   const notifs = getFromStorage('notificaciones') || []
   return notifs.slice(0, limit)
+}
+
+export async function fetchNotificacionesDescuentos(userId, limit = 40) {
+  if (DB_MODE !== 'supabase' || !userId) return []
+
+  const { data, error } = await supabase
+    .from('notificaciones_descuentos')
+    .select('id,tipo,titulo,mensaje,leido,created_at')
+    .eq('usuario_destinatario_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (error) throw error
+  return data || []
+}
+
+export async function marcarNotificacionesDescuentosLeidas(userId, id) {
+  if (DB_MODE !== 'supabase' || !userId) return
+
+  let query = supabase.from('notificaciones_descuentos')
+    .update({ leido: true })
+    .eq('usuario_destinatario_id', userId)
+    .eq('leido', false)
+
+  if (id) query = query.eq('id', id)
+
+  const { error } = await query
+  if (error) throw error
 }
 
 /**

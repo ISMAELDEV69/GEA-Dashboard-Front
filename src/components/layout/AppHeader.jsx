@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { 
   Search, 
   Sun, 
@@ -24,8 +24,10 @@ import {
 } from 'lucide-react'
 import {
   fetchNotificaciones,
+  fetchNotificacionesDescuentos,
   marcarNotificacionLeida,
-  marcarTodasNotificacionesLeidas
+  marcarTodasNotificacionesLeidas,
+  marcarNotificacionesDescuentosLeidas
 } from '../../lib/dataService'
 import { supabase } from '../../lib/supabase'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
@@ -79,6 +81,12 @@ const VIEW_ROLE_MODES = [
   { id: 'gestor_experiencia', label: 'GE', title: 'Gestor de Experiencia' },
 ]
 
+const ACCIONES_DESCUENTOS = {
+  descuento_enviado: { label: 'Descuentos enviados', link: 'Ver en Autorizar RyS', view: 'descuentos_auth' },
+  descuento_aprobado: { label: 'Descuento aprobado', link: 'Ver en Descuentos', view: 'descuentos_form' },
+  descuento_rechazado: { label: 'Descuento rechazado', link: 'Ver en Descuentos', view: 'descuentos_form' }
+}
+
 export default function AppHeader({
   activeView,
   theme,
@@ -98,36 +106,56 @@ export default function AppHeader({
 }) {
   const breadcrumb = BREADCRUMB_MAP[activeView] || { section: 'GEA DataCenter', label: 'Plataforma' }
 
-  // ── GESTIÓN DE NOTIFICACIONES / ALERTAS DE APERTURA DE CAPA ──
-  const [notificaciones, setNotificaciones] = useState([])
+  const userId = userProfile?.id
+  const [inbox, setInbox] = useState({ userId: null, rows: [] })
+  const notificaciones = inbox.userId === userId ? inbox.rows : []
+  const loadingNotifs = Boolean(userId) && inbox.userId !== userId
   const [isOpenNotifs, setIsOpenNotifs] = useState(false)
-  const [loadingNotifs, setLoadingNotifs] = useState(false)
   const notifsRef = useRef(null)
+  const notificationRequest = useRef(0)
+  const nextNotificationRequest = useCallback(() => ++notificationRequest.current, [])
 
-  const unreadCount = useMemo(() => {
-    return notificaciones.filter(n => !n.leido).length
-  }, [notificaciones])
+  const unreadCount = notificaciones.filter(n => !n.leido).length
 
   const cargarNotificaciones = useCallback(async () => {
+    if (!userId) return
+    const request = nextNotificationRequest()
+
     try {
-      setLoadingNotifs(true)
-      const data = await fetchNotificaciones({ rol: currentRole || realRole || 'admin', limit: 35 })
-      setNotificaciones(data || [])
+      const [general, descuentos] = await Promise.allSettled([
+        fetchNotificaciones({ rol: currentRole || realRole, limit: 35 }),
+        fetchNotificacionesDescuentos(userId, 35),
+      ])
+      if (request !== notificationRequest.current) return
+
+      if (descuentos.status === 'rejected') {
+        console.warn('No se pudieron cargar las alertas de descuentos:', descuentos.reason)
+      }
+
+      const rows = [
+        ...(general.value || []),
+        ...(descuentos.value || []).map(n => ({ ...n, esDescuento: true })),
+      ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 35)
+      setInbox({ userId, rows })
     } catch (e) {
       console.warn('Error al cargar notificaciones en AppHeader:', e)
-    } finally {
-      setLoadingNotifs(false)
+      if (request === notificationRequest.current) setInbox({ userId, rows: [] })
     }
-  }, [currentRole, realRole])
+  }, [currentRole, realRole, userId, nextNotificationRequest])
 
   useEffect(() => {
-    cargarNotificaciones()
+    if (!userId) return
+    let active = true
+    queueMicrotask(() => {
+      if (active) cargarNotificaciones()
+    })
 
     const handleLocalEvent = () => cargarNotificaciones()
     window.addEventListener('gea-notificacion-creada', handleLocalEvent)
     window.addEventListener('gea-notificaciones-actualizadas', handleLocalEvent)
 
     let channel = null
+    let discountsChannel = null
     try {
       if (supabase?.channel) {
         channel = supabase.channel('realtime_notificaciones_header')
@@ -135,17 +163,26 @@ export default function AppHeader({
             cargarNotificaciones()
           })
           .subscribe()
+        discountsChannel = supabase.channel(`notificaciones_descuentos:${userId}`)
+          .on('postgres_changes', {
+            event: '*', schema: 'public', table: 'notificaciones_descuentos',
+            filter: `usuario_destinatario_id=eq.${userId}`
+          }, cargarNotificaciones)
+          .subscribe()
       }
     } catch (err) {
       console.warn('Error suscribiendo realtime en AppHeader:', err)
     }
 
     return () => {
+      active = false
+      nextNotificationRequest()
       window.removeEventListener('gea-notificacion-creada', handleLocalEvent)
       window.removeEventListener('gea-notificaciones-actualizadas', handleLocalEvent)
       if (channel) supabase.removeChannel(channel)
+      if (discountsChannel) supabase.removeChannel(discountsChannel)
     }
-  }, [cargarNotificaciones])
+  }, [cargarNotificaciones, userId, nextNotificationRequest])
 
   // Cerrar panel al hacer click fuera
   useEffect(() => {
@@ -162,24 +199,39 @@ export default function AppHeader({
     }
   }, [isOpenNotifs])
 
-  const handleMarcarLeida = async (e, id) => {
-    e.stopPropagation()
-    await marcarNotificacionLeida(id)
-    setNotificaciones(prev => prev.map(n => n.id === id ? { ...n, leido: true } : n))
+  const marcarLeida = async (notificacion) => {
+    try {
+      if (notificacion.esDescuento) {
+        await marcarNotificacionesDescuentosLeidas(userId, notificacion.id)
+      } else {
+        await marcarNotificacionLeida(notificacion.id)
+      }
+      setInbox(prev => prev.userId === userId ? {
+        ...prev,
+        rows: prev.rows.map(n => n.id === notificacion.id && n.esDescuento === notificacion.esDescuento
+          ? { ...n, leido: true }
+          : n)
+      } : prev)
+    } catch (error) {
+      console.warn('No se pudo marcar la alerta como leída:', error)
+    }
   }
 
   const handleMarcarTodasLeidas = async () => {
-    await marcarTodasNotificacionesLeidas(currentRole || realRole || 'admin')
-    setNotificaciones(prev => prev.map(n => ({ ...n, leido: true })))
+    const results = await Promise.allSettled([
+      marcarTodasNotificacionesLeidas(currentRole || realRole),
+      marcarNotificacionesDescuentosLeidas(userId),
+    ])
+    if (results[1].status === 'rejected') {
+      console.warn('No se pudieron marcar las alertas de descuentos como leídas:', results[1].reason)
+    }
+    await cargarNotificaciones()
   }
 
   const handleAccionNotif = async (n) => {
-    if (!n.leido) {
-      await marcarNotificacionLeida(n.id)
-      setNotificaciones(prev => prev.map(item => item.id === n.id ? { ...item, leido: true } : item))
-    }
+    if (!n.leido) await marcarLeida(n)
     setIsOpenNotifs(false)
-    const target = n.datos?.target_view || 'bolsa_capa'
+    const target = (n.esDescuento ? ACCIONES_DESCUENTOS[n.tipo]?.view : n.datos?.target_view) || 'bolsa_capa'
     if (onNavigate) {
       onNavigate(target)
     }
@@ -325,8 +377,13 @@ export default function AppHeader({
         <div className="relative" ref={notifsRef}>
           <button
             type="button"
-            onClick={() => setIsOpenNotifs(!isOpenNotifs)}
-            title="Alertas de apertura de grupos en Bolsa de Capa"
+            onClick={() => {
+              if (!isOpenNotifs) cargarNotificaciones()
+              setIsOpenNotifs(!isOpenNotifs)
+            }}
+            title="Alertas"
+            aria-label="Alertas"
+            aria-expanded={isOpenNotifs}
             className={`relative p-2 rounded-xl transition-all cursor-pointer flex items-center justify-center ${
               isOpenNotifs || unreadCount > 0
                 ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
@@ -352,10 +409,10 @@ export default function AppHeader({
                   </div>
                   <div>
                     <h4 className="text-xs font-bold text-[var(--text-primary)] leading-tight">
-                      Alertas de Capacitación
+                      Alertas
                     </h4>
                     <p className="text-[10px] text-[var(--text-muted)]">
-                      {unreadCount} {unreadCount === 1 ? 'pendiente de validación' : 'pendientes de validación'}
+                      {unreadCount} sin leer
                     </p>
                   </div>
                 </div>
@@ -393,18 +450,16 @@ export default function AppHeader({
                     <div className="inline-flex p-3 rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-muted)] mb-2">
                       <Bell size={20} className="opacity-40" />
                     </div>
-                    <p className="text-xs font-semibold text-[var(--text-primary)]">Sin alertas pendientes</p>
-                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                      Cuando los usuarios de Capacitación creen grupos en Bolsa de Capa, recibirás la alerta automática aquí.
-                    </p>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">No tienes alertas</p>
                   </div>
                 ) : (
                   notificaciones.map((n) => {
+                    const accionDescuento = n.esDescuento ? ACCIONES_DESCUENTOS[n.tipo] : null
                     const isApertura = n.tipo === 'apertura_grupo_capa'
                     const isNomina = n.tipo === 'carga_nomina_capa'
                     return (
                       <div
-                        key={n.id}
+                        key={n.esDescuento ? `descuento-${n.id}` : n.id}
                         onClick={() => handleAccionNotif(n)}
                         className={`p-3 transition-colors cursor-pointer relative group ${
                           !n.leido
@@ -434,7 +489,7 @@ export default function AppHeader({
                               <span className={`text-[10px] font-black uppercase tracking-wider ${
                                 isApertura ? 'text-amber-400' : isNomina ? 'text-cyan-400' : 'text-[var(--text-muted)]'
                               }`}>
-                                {isApertura ? 'Apertura de Grupo' : isNomina ? 'Carga Nómina' : 'Notificación'}
+                                {accionDescuento?.label || (isApertura ? 'Apertura de Grupo' : isNomina ? 'Carga Nómina' : 'Notificación')}
                               </span>
                               <span className="text-[10px] text-[var(--text-muted)]">
                                 {formatTimeAgo(n.created_at)}
@@ -473,14 +528,17 @@ export default function AppHeader({
                             {/* Botón de acción directo para validar */}
                             <div className="mt-2.5 flex items-center justify-between">
                               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 group-hover:underline">
-                                Validar en Bolsa de Capa
+                                {accionDescuento?.link || 'Validar en Bolsa de Capa'}
                                 <ExternalLink size={11} />
                               </span>
 
                               {!n.leido && (
                                 <button
                                   type="button"
-                                  onClick={(e) => handleMarcarLeida(e, n.id)}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    marcarLeida(n)
+                                  }}
                                   title="Marcar como leída"
                                   className="p-1 rounded text-[var(--text-muted)] hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
                                 >
