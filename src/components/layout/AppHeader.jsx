@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId } from 'react'
+import { createPortal } from 'react-dom'
 import { 
   Search, 
   Sun, 
@@ -111,7 +112,9 @@ export default function AppHeader({
   const notificaciones = inbox.userId === userId ? inbox.rows : []
   const loadingNotifs = Boolean(userId) && inbox.userId !== userId
   const [isOpenNotifs, setIsOpenNotifs] = useState(false)
-  const notifsRef = useRef(null)
+  const bellRef = useRef(null)
+  const notifsPanelRef = useRef(null)
+  const notifsId = useId()
   const notificationRequest = useRef(0)
   const nextNotificationRequest = useCallback(() => ++notificationRequest.current, [])
 
@@ -184,18 +187,44 @@ export default function AppHeader({
     }
   }, [cargarNotificaciones, userId, nextNotificationRequest])
 
-  // Cerrar panel al hacer click fuera
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (notifsRef.current && !notifsRef.current.contains(event.target)) {
-        setIsOpenNotifs(false)
-      }
+  useLayoutEffect(() => {
+    if (!isOpenNotifs) return
+    const trigger = bellRef.current
+    const panel = notifsPanelRef.current
+
+    function positionPanel() {
+      const anchor = trigger.getBoundingClientRect()
+      const inset = 8
+      const top = anchor.bottom + inset
+      panel.style.top = `${top}px`
+      panel.style.left = `${Math.max(inset, Math.min(
+        anchor.right - panel.offsetWidth,
+        document.documentElement.clientWidth - panel.offsetWidth - inset,
+      ))}px`
+      panel.style.maxHeight = `${Math.max(0, window.innerHeight - top - inset)}px`
     }
-    if (isOpenNotifs) {
-      document.addEventListener('mousedown', handleClickOutside)
+
+    function handleOutsidePointer(event) {
+      if (!trigger.contains(event.target) && !panel.contains(event.target)) setIsOpenNotifs(false)
     }
+
+    function handleEscape(event) {
+      if (event.key !== 'Escape') return
+      setIsOpenNotifs(false)
+      trigger.focus({ preventScroll: true })
+    }
+
+    positionPanel()
+    panel.focus({ preventScroll: true })
+    window.addEventListener('resize', positionPanel)
+    window.addEventListener('scroll', positionPanel, true)
+    document.addEventListener('pointerdown', handleOutsidePointer)
+    document.addEventListener('keydown', handleEscape)
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
+      window.removeEventListener('resize', positionPanel)
+      window.removeEventListener('scroll', positionPanel, true)
+      document.removeEventListener('pointerdown', handleOutsidePointer)
+      document.removeEventListener('keydown', handleEscape)
     }
   }, [isOpenNotifs])
 
@@ -374,8 +403,9 @@ export default function AppHeader({
         )}
 
         {/* Campana de Notificaciones & Alertas para Administradores / Supervisores */}
-        <div className="relative" ref={notifsRef}>
+        <div className="relative">
           <button
+            ref={bellRef}
             type="button"
             onClick={() => {
               if (!isOpenNotifs) cargarNotificaciones()
@@ -383,6 +413,8 @@ export default function AppHeader({
             }}
             title="Alertas"
             aria-label="Alertas"
+            aria-haspopup="dialog"
+            aria-controls={isOpenNotifs ? notifsId : undefined}
             aria-expanded={isOpenNotifs}
             className={`relative p-2 rounded-xl transition-all cursor-pointer flex items-center justify-center ${
               isOpenNotifs || unreadCount > 0
@@ -399,16 +431,23 @@ export default function AppHeader({
           </button>
 
           {/* Panel Dropdown de Alertas */}
-          {isOpenNotifs && (
-            <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 max-w-[92vw] bg-[var(--bg-surface)] border border-[var(--border-normal)] rounded-2xl shadow-2xl z-50 overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
+          {isOpenNotifs && createPortal(
+            <div
+              ref={notifsPanelRef}
+              id={notifsId}
+              role="dialog"
+              aria-labelledby={`${notifsId}-title`}
+              tabIndex={-1}
+              className="fixed z-[1000] w-80 sm:w-96 max-w-[calc(100vw-1rem)] bg-[var(--bg-surface)] border border-[var(--border-normal)] rounded-2xl shadow-2xl overflow-hidden flex flex-col outline-none animate-in fade-in duration-150"
+            >
               {/* Encabezado */}
-              <div className="p-3 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between">
+              <div className="shrink-0 p-3 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-400">
                     <Bell size={14} />
                   </div>
                   <div>
-                    <h4 className="text-xs font-bold text-[var(--text-primary)] leading-tight">
+                    <h4 id={`${notifsId}-title`} className="text-xs font-bold text-[var(--text-primary)] leading-tight">
                       Alertas
                     </h4>
                     <p className="text-[10px] text-[var(--text-muted)]">
@@ -431,7 +470,11 @@ export default function AppHeader({
                   )}
                   <button
                     type="button"
-                    onClick={() => setIsOpenNotifs(false)}
+                    onClick={() => {
+                      setIsOpenNotifs(false)
+                      bellRef.current.focus({ preventScroll: true })
+                    }}
+                    aria-label="Cerrar alertas"
                     className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] transition-colors cursor-pointer"
                   >
                     <X size={14} />
@@ -440,7 +483,7 @@ export default function AppHeader({
               </div>
 
               {/* Lista de Alertas */}
-              <div className="max-h-[380px] overflow-y-auto divide-y divide-[var(--border-subtle)]/60">
+              <div className="min-h-0 max-h-[380px] overflow-y-auto overscroll-contain divide-y divide-[var(--border-subtle)]/60">
                 {loadingNotifs && notificaciones.length === 0 ? (
                   <div className="p-8 text-center text-xs text-[var(--text-muted)]">
                     Cargando alertas...
@@ -527,10 +570,17 @@ export default function AppHeader({
 
                             {/* Botón de acción directo para validar */}
                             <div className="mt-2.5 flex items-center justify-between">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 group-hover:underline">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleAccionNotif(n)
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 group-hover:underline"
+                              >
                                 {accionDescuento?.link || 'Validar en Bolsa de Capa'}
                                 <ExternalLink size={11} />
-                              </span>
+                              </button>
 
                               {!n.leido && (
                                 <button
@@ -553,7 +603,8 @@ export default function AppHeader({
                   })
                 )}
               </div>
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
 
