@@ -4681,6 +4681,54 @@ export async function fetchConsolidado() {
   return []
 }
 
+export async function fetchCondicionesNominaAsistencia(rows, signal) {
+  const result = new Map();
+  if (DB_MODE !== 'supabase' || !rows.length) return result;
+
+  const cohortKey = (documento, campana, grupo) =>
+    `${normalizeDNI(documento)}|${normalizeCampana(campana)}|${cleanGroupCode(grupo)}`;
+  const documents = [...new Set(rows.map((row) => normalizeDNI(row.documento)).filter(Boolean))];
+  const conditions = new Map();
+  const batchSize = 200;
+  const pageSize = 500;
+
+  const loadBatch = async (batch) => {
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase.from('nominas')
+        .select('documento, campana, grupo_codigo, condicion')
+        .in('documento', batch)
+        .order('activo', { ascending: false, nullsFirst: false })
+        .order('updated_at', { ascending: false, nullsFirst: false })
+        .order('id', { ascending: false })
+        .range(offset, offset + pageSize - 1)
+        .abortSignal(signal);
+      if (error) throw error;
+
+      for (const row of data) {
+        if (!row.campana?.trim() || !row.grupo_codigo?.trim()) continue;
+        const key = cohortKey(row.documento, row.campana, row.grupo_codigo);
+        if (!conditions.has(key)) conditions.set(key, row.condicion?.trim() || '');
+      }
+      if (data.length < pageSize) return;
+    }
+  };
+
+  const concurrency = 3;
+  for (let offset = 0; offset < documents.length; offset += batchSize * concurrency) {
+    const batches = [];
+    for (let start = offset; start < Math.min(documents.length, offset + batchSize * concurrency); start += batchSize) {
+      batches.push(loadBatch(documents.slice(start, start + batchSize)));
+    }
+    await Promise.all(batches);
+  }
+
+  for (const row of rows) {
+    const condition = conditions.get(cohortKey(row.documento, row.campana, row.gpe));
+    if (condition) result.set(row.rowKey, condition);
+  }
+  return result;
+}
+
 export async function fetchDashboardData(options = {}) {
   if (DB_MODE === 'supabase') {
     const [consData, capRes, descRes] = await Promise.all([

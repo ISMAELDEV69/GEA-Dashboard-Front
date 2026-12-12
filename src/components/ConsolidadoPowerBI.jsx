@@ -24,7 +24,7 @@ import {
   ChevronsLeft,
   ChevronsRight
 } from 'lucide-react';
-import { fetchDashboardData, fetchConsolidadoOnDemand, fetchConsolidadoBySearch, isBajaCapacitacion, isBajaDia1, parseFechaAsistencia } from '../lib/dataService';
+import { fetchDashboardData, fetchConsolidadoOnDemand, fetchConsolidadoBySearch, fetchCondicionesNominaAsistencia, isBajaCapacitacion, isBajaDia1, parseFechaAsistencia } from '../lib/dataService';
 import { isBajaDia1Motivo } from '../lib/bajaDia1Rules';
 import { isCampanaProyectada, normalize2026Period } from '../lib/dashboardAnalytics';
 import { exportToExcel } from '../lib/exportExcel';
@@ -668,6 +668,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
   const isAdmin = userProfile?.rol === 'admin';
   const [loading, setLoading] = useState(true);
   const [loadingHistorical, setLoadingHistorical] = useState(false);
+  const [nominaConditions, setNominaConditions] = useState(null);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -1428,7 +1429,6 @@ export default function ConsolidadoPowerBI({ userProfile }) {
         isDescuento: hasDescuento,
         fecha_inicio_ojt: cap?.fecha_inicio_ojt || '—',
         gpe: gpe || '—',
-        condicion_laboral: normalizeText(lastRow.condicion_laboral, '—'),
         tipo_reclutado: normalizeText(lastRow.tipo_reclutado, '—'),
         celular: entry.celular || lastRow.celular || '',
         documento_formador: entry.documento_formador || cap?.formador_documento || lastRow.documento_formador || '',
@@ -1449,7 +1449,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
   // Filtro de búsqueda optimizado con fallback global inteligente:
   // Si el usuario escribe una búsqueda y no hay coincidencias bajo los filtros activos,
   // busca en validData (todas las cohortes) para encontrar inmediatamente al asesor
-  const { pivotRows, isGlobalSearch, globalMatchingData } = useMemo(() => {
+  const { pivotRows: attendanceRows, isGlobalSearch, globalMatchingData } = useMemo(() => {
     if (!search.trim()) {
       return { pivotRows: unsearchedPivotRows, isGlobalSearch: false, globalMatchingData: [] };
     }
@@ -1484,6 +1484,28 @@ export default function ConsolidadoPowerBI({ userProfile }) {
 
     return { pivotRows: [], isGlobalSearch: false, globalMatchingData: [] };
   }, [unsearchedPivotRows, search, validData, buildPivotRowsFromData]);
+
+  const rowsForNomina = isGlobalSearch ? attendanceRows : unsearchedPivotRows;
+  useEffect(() => {
+    if (loading || !rowsForNomina.length) return;
+
+    const controller = new AbortController();
+    fetchCondicionesNominaAsistencia(rowsForNomina, controller.signal).then((conditions) => {
+      if (!controller.signal.aborted) setNominaConditions({ rows: rowsForNomina, conditions });
+    }).catch((err) => {
+      if (controller.signal.aborted) return;
+      console.error('Error al cargar condiciones de Nómina:', err);
+      setNominaConditions({ rows: rowsForNomina, error: true });
+    });
+    return () => controller.abort();
+  }, [rowsForNomina, loading]);
+
+  const currentNomina = nominaConditions?.rows === rowsForNomina ? nominaConditions : null;
+  const loadingNomina = attendanceRows.length > 0 && (loading || !currentNomina);
+  const pivotRows = useMemo(() => attendanceRows.map((row) => ({
+    ...row,
+    condicion_laboral: currentNomina?.conditions?.get(row.rowKey) || '—',
+  })), [attendanceRows, currentNomina]);
 
   // Búsqueda bajo demanda en la BD si no se encuentra en memoria local
   useEffect(() => {
@@ -1791,7 +1813,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
   }, [isAdmin, filters.campana, filters.gpe, filters.semana, filters.periodo, filters.segmento, getCapInfo, uniqueDates]);
 
   const handleExport = async () => {
-    if (!pivotRows.length) return;
+    if (!pivotRows.length || loadingNomina || currentNomina?.error) return;
     const rowsToExport = pivotRows.map((r) => {
       const base = {
         DOCUMENTO: r.documento,
@@ -2056,6 +2078,8 @@ export default function ConsolidadoPowerBI({ userProfile }) {
           )}
 
           <div className="flex items-center gap-2">
+            {loadingNomina && <span role="status" className="text-[10px] text-[var(--text-muted)]">Cargando condiciones…</span>}
+            {currentNomina?.error && <span role="status" className="text-[10px] text-[var(--text-muted)]">No se pudieron cargar las condiciones de Nómina</span>}
             <span className="text-[10px] text-[var(--text-muted)] font-mono font-bold">
               {pivotRows.length} en sala
             </span>
@@ -2069,7 +2093,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
             )}
             <button
               onClick={handleExport}
-              disabled={!pivotRows.length}
+              disabled={!pivotRows.length || loadingNomina || currentNomina?.error}
               className="flex items-center gap-1.5 h-7 px-3 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-xs font-bold transition-all active:scale-95 disabled:opacity-30 cursor-pointer"
             >
               <Download size={12} /> Excel
