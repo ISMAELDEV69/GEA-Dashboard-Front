@@ -7,6 +7,7 @@ import {
   fetchResumenCapacitacionOptimizado,
   fetchGrupos,
   refreshResumenCohorteUnica,
+  esGrupoRecuperadoConDia1,
   calculateMetricasResumenCapacitacionFast, 
   parseFechaAsistencia, 
   formatFechaRegistro,
@@ -151,9 +152,7 @@ const isAreaEligibleRq = (area) => {
   return (a === 'RECLUTAMIENTO' || a.includes('RECLUTA')) && !a.includes('RECUPER');
 };
 
-// Grupos que NO pertenecen a Reclutamiento puro (RECUPERADO, CAPACITACIÓN, TRASLADO o sufijo X):
-// No deben sumar a Base Día 1 ni Nómina Reclutada; SOLO deben sumar a los Ingresos a Operación (I-OP)
-// EXCEPCIÓN: TRASLADO OP (TDE), OPERACIONES (GPOP) o cohortes con Día 1 / Bajas explícitas SÍ suman a Día 1 y Deserción
+// Elegibilidad de las cohortes para la base Día 1 del resumen.
 export const isGrupoExcluidoDia1 = (g) => {
   if (!g) return false;
   if (g.asistio_dia1 !== undefined && g.asistio_dia1 !== null && Number(g.asistio_dia1) > 0) return false;
@@ -166,7 +165,7 @@ export const isGrupoExcluidoDia1 = (g) => {
   if (code.startsWith('GPOP')) return false;
   if (g.is_capacitacion === true || g.is_excluido_dia1 === true) return true;
   const isReclutamiento = (area === 'RECLUTAMIENTO' || area.includes('RECLUTA')) && !area.includes('RECUPER') && !area.includes('CAPACITAC') && !code.endsWith('X');
-  return !isReclutamiento;
+  return !isReclutamiento && !esGrupoRecuperadoConDia1(area, code);
 };
 export const isGrupoCapacitacion = isGrupoExcluidoDia1;
 
@@ -1358,10 +1357,18 @@ export default function ResumenCapacitacion({
   const kpis = useMemo(() => {
     // Consolidar documentos únicos con I-OP a través de todos los grupos filtrados
     const uniqueIopMap = new Map();
+    const iopDocsConDia1 = new Set();
+    let iopSinDetalleConDia1 = 0;
     filteredData.forEach(curr => {
-      (curr.docs_iop_detalle || []).forEach(item => {
+      const participaDia1 = !isGrupoCapacitacion(curr);
+      const docsIop = curr.docs_iop_detalle || [];
+      if (participaDia1 && !docsIop.some(item => String(item.documento || '').trim())) {
+        iopSinDetalleConDia1 += Number(curr.ingresos_iop) || 0;
+      }
+      docsIop.forEach(item => {
         const doc = String(item.documento || '').trim().toUpperCase();
         if (!doc) return;
+        if (participaDia1) iopDocsConDia1.add(doc);
         if (!uniqueIopMap.has(doc)) {
           uniqueIopMap.set(doc, item);
         } else {
@@ -1415,6 +1422,7 @@ export default function ResumenCapacitacion({
 
     return {
       ...totals,
+      ingresosIopConDia1: iopDocsConDia1.size + iopSinDetalleConDia1,
       ingresos_iop: hasDetailedIop ? uniqueIopCount : totals.raw_ingresos_iop,
       ingresos_iop_ftes: hasDetailedIop ? uniqueIopFtes : totals.raw_ingresos_iop_ftes,
       uniqueIopMap
@@ -1838,7 +1846,8 @@ export default function ResumenCapacitacion({
 
     // 4. Deserción OJT: bajas con fecha >= fecha_inicio_ojt / personas que pisaron OJT.
     // activos_ojt ya excluye I-OP, así que no se suma el graduado dos veces.
-    const qIniciaOjt = Math.min(d1, Math.max(ojt + iop + desertoresOjt, d1 - desertoresCt));
+    const iopConDia1 = kpis.ingresosIopConDia1;
+    const qIniciaOjt = Math.min(d1, Math.max(ojt + iopConDia1 + desertoresOjt, d1 - desertoresCt));
     const pctDesercionOJT = qIniciaOjt > 0 ? Math.min(100, (desertoresOjt / qIniciaOjt) * 100) : 0;
 
     const formatNum = (n) => {
@@ -1887,7 +1896,7 @@ export default function ResumenCapacitacion({
         value: pctDesercionOJT,
         metrics: [
           { label: 'En Tránsito OJT', value: `${ojt.toLocaleString('es-PE')} pers.` },
-          { label: 'Graduados I-OP', value: `${iop.toLocaleString('es-PE')} pers.` },
+          { label: 'Graduados I-OP', value: `${iopConDia1.toLocaleString('es-PE')} pers.` },
           { label: 'Bajas en OJT', value: `${desertoresOjt.toLocaleString('es-PE')} pers.` },
         ],
       }

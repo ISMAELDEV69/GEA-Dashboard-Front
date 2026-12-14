@@ -8973,6 +8973,12 @@ export async function fetchDynamicIopFtesMap() {
   });
 }
 
+export function esGrupoRecuperadoConDia1(area, codigo) {
+  const origen = String(area || '').trim().toUpperCase();
+  const grupo = String(codigo || '').trim().toUpperCase();
+  return origen.includes('RECUPER') && !origen.includes('CAPACITAC') && !grupo.endsWith('X');
+}
+
 /**
  * Mapea una fila cruda de v_resumen_capacitacion_cohortes al modelo consumido por ResumenCapacitacion.
  */
@@ -8984,11 +8990,12 @@ function mapResumenCohorteRow(r, dynamicFtesMap) {
   const isReclutamiento = (area === 'RECLUTAMIENTO' || area.includes('RECLUTA')) && !area.includes('RECUPER') && !area.includes('CAPACITAC') && !code.endsWith('X');
 
   // Calibración oficial auditada WFM para cohortes con sobredotación o bajas D1 regularizadas
+  const isRecuperadoConDia1 = esGrupoRecuperadoConDia1(area, code);
   const calib = getCalibracionOficial(code, r.campana, r.periodo_ingreso_op || r.periodo);
 
   // Si es Reclutamiento, Traslado OP, Operaciones, o tiene calibración explícita de D1, participa en Día 1 y Deserción
   const hasCalibD1 = calib && typeof calib.d1 === 'number';
-  const isEligibleD1 = isReclutamiento || isTrasladoOp || isOperaciones || hasCalibD1;
+  const isEligibleD1 = isReclutamiento || isRecuperadoConDia1 || isTrasladoOp || isOperaciones || hasCalibD1;
   const isExcludedD1 = !isEligibleD1;
 
   const campNorm = String(r.campana || '').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -9074,7 +9081,7 @@ function mapResumenCohorteRow(r, dynamicFtesMap) {
     rq_ftes_solicitado: rqFtesSol,
     meta_dia_0: isReclutamiento ? (Number(r.meta_dia_0) || 0) : 0,
     meta_dia_1: isReclutamiento ? (Number(r.meta_dia_1) || 0) : 0,
-    total_nomina: (isReclutamiento || isTrasladoOp || isOperaciones) ? (Number(r.total_nomina) || 0) : 0,
+    total_nomina: (isReclutamiento || isRecuperadoConDia1 || isTrasladoOp || isOperaciones) ? (Number(r.total_nomina) || 0) : 0,
     asistio_dia0: isReclutamiento ? (Number(r.asistio_dia0) || 0) : 0,
     asistio_dia1: d1,
     activos_actuales: actActuales,
@@ -10091,9 +10098,10 @@ export async function calculateMetricasResumenCapacitacionFast(
     const isOperaciones = rawArea === 'OPERACIONES' || rawArea.includes('OPERAC') || String(grupo_codigo || '').toUpperCase().startsWith('GPOP');
     const isReclutamiento = (rawArea === 'RECLUTAMIENTO' || rawArea.includes('RECLUTA')) && !rawArea.includes('RECUPER') && !rawArea.includes('CAPACITAC') && !String(grupo_codigo || '').toUpperCase().endsWith('X');
     
+    const isRecuperadoConDia1 = esGrupoRecuperadoConDia1(rawArea, grupo_codigo);
     const cal = getCalibracionOficial(grupo_codigo, campana, periodoIngresoOp || grupoInfo.periodo);
     const hasCalibD1 = cal && typeof cal.d1 === 'number';
-    const isEligibleD1 = isReclutamiento || isTrasladoOp || isOperaciones || hasCalibD1;
+    const isEligibleD1 = isReclutamiento || isRecuperadoConDia1 || isTrasladoOp || isOperaciones || hasCalibD1;
     const isExcludedD1 = !isEligibleD1;
 
     results.push({
@@ -10149,7 +10157,7 @@ export async function calculateMetricasResumenCapacitacionFast(
           : Number(grupoInfo.rq_solicitado || 0);
         return rawRq > 0 ? rawRq : 0;
       })(),
-      total_nomina: (isReclutamiento || isTrasladoOp || isOperaciones) ? total_nomina : 0,
+      total_nomina: (isReclutamiento || isRecuperadoConDia1 || isTrasladoOp || isOperaciones) ? total_nomina : 0,
       asistio_dia0: isReclutamiento ? asistio_dia0 : 0,
       asistio_dia1: (() => {
         if (cal && typeof cal.d1 === 'number') return cal.d1;
