@@ -10,6 +10,12 @@ import PageHeader from '../components/ui/PageHeader'
 
 const PAGE_SIZE = 25
 const TEAM_VIEW = 'equipo_formacion'
+const UNMAPPED_SEGMENT = 'Sin homologar'
+const SEGMENT_ALIASES = new Map([
+  ['CLARO PERO OUT', 'CLARO PERU OUT'],
+  ['CLARO PERO RETENCIONES', 'CLARO PERU RETENCIONES'],
+  ['RETENCIONES', 'CLARO PERU RETENCIONES'],
+])
 const EMPTY_FILTERS = { search: '', estado: '', segmento: '', campana: '', cargo: '' }
 const STATUS_OPTIONS = [
   { value: '', label: 'Todos' },
@@ -21,6 +27,11 @@ const iconButton = 'inline-flex h-8 w-8 shrink-0 items-center justify-center rou
 
 const upper = (value) => String(value ?? '').trim().toUpperCase()
 const searchKey = (value) => upper(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+const normalizeSegment = (value) => {
+  const key = searchKey(value).replace(/\s+/g, ' ')
+  const segment = SEGMENT_ALIASES.get(key) || key
+  return SEGMENTOS_SIU.includes(segment) ? segment : ''
+}
 const fullName = (row) => row.datos_completos || [row.nombres_completos, row.apellido_paterno, row.apellido_materno].filter(Boolean).join(' ') || 'Sin nombre'
 const campanaOf = (row) => upper(row.campana || row.subcampana)
 const optionsFrom = (items) => [...new Set(items.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'))
@@ -41,7 +52,7 @@ function memberFields(member = {}) {
     apellido_paterno: member.apellido_paterno || '',
     apellido_materno: member.apellido_materno || '',
     sede: member.sede ?? 'LIMA',
-    segmento: member.segmento ?? 'PROVINCIAS',
+    segmento: normalizeSegment(member.segmento),
     campana: campanaOf(member),
     cargo_contractual: member.cargo_contractual ?? 'FORMADOR',
     cargo_funcional: member.cargo_funcional ?? 'FORMADOR',
@@ -53,13 +64,15 @@ function memberFields(member = {}) {
 }
 
 async function saveMember(form, documento) {
+  const segmento = normalizeSegment(form.segmento)
+  if (!segmento) throw new Error('Selecciona un segmento oficial.')
   const campana = upper(form.campana)
   const payload = {
     ...form,
     documento: form.documento.trim(),
     nombres_completos: form.nombres_completos.trim(),
     sede: form.sede.trim() || 'LIMA',
-    segmento: upper(form.segmento) || 'PROVINCIAS',
+    segmento,
     campana,
     subcampana: campana,
     cargo_contractual: form.cargo_contractual.trim() || 'FORMADOR',
@@ -95,15 +108,11 @@ function MemberEditor({ member, equipo, onClose, onSave }) {
     return () => { current = false }
   }, [])
 
-  const segmentos = useMemo(() => optionsFrom([
-    ...SEGMENTOS_SIU, ...equipo.map((row) => upper(row.segmento)), ...catalog.map((row) => upper(row.segmento)),
-  ]), [equipo, catalog])
-
   const campanas = useMemo(() => {
-    const segmento = upper(form.segmento)
+    const matchesSegment = (row) => !form.segmento || !row.segmento || normalizeSegment(row.segmento) === form.segmento
     return optionsFrom([
-      ...equipo.filter((row) => !segmento || !row.segmento || upper(row.segmento) === segmento).map(campanaOf),
-      ...catalog.filter((row) => !segmento || !row.segmento || upper(row.segmento) === segmento).map((row) => upper(row.nombre)),
+      ...equipo.filter(matchesSegment).map(campanaOf),
+      ...catalog.filter(matchesSegment).map((row) => upper(row.nombre)),
     ])
   }, [equipo, catalog, form.segmento])
 
@@ -113,7 +122,7 @@ function MemberEditor({ member, equipo, onClose, onSave }) {
     { key: 'apellido_paterno', label: 'Apellido paterno' },
     { key: 'apellido_materno', label: 'Apellido materno' },
     { key: 'sede', label: 'Sede' },
-    { key: 'segmento', label: 'Segmento', list: 'ef-segmentos' },
+    { key: 'segmento', label: 'Segmento' },
     { key: 'campana', label: 'Campaña / subcampaña', list: 'ef-campanas' },
     { key: 'cargo_funcional', label: 'Cargo funcional' },
     { key: 'cargo_contractual', label: 'Cargo contractual' },
@@ -156,13 +165,26 @@ function MemberEditor({ member, equipo, onClose, onSave }) {
           {fields.map(({ key, label, type = 'text', ...props }) => (
             <label key={key} className="grid content-start gap-1 text-xs font-semibold text-[var(--text-secondary)]">
               {label}
-              <input
-                {...props}
-                type={type}
-                value={form[key]}
-                className={inputClass}
-                onChange={(event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))}
-              />
+              {key === 'segmento' ? (
+                <>
+                  <select required value={form.segmento} className={inputClass}
+                    onChange={(event) => setForm((prev) => ({ ...prev, segmento: event.target.value }))}>
+                    <option value="" disabled>Selecciona un segmento</option>
+                    {SEGMENTOS_SIU.map((value) => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                  {editing && !form.segmento && member.segmento && (
+                    <span className="text-[var(--text-muted)]">Valor anterior: {member.segmento}</span>
+                  )}
+                </>
+              ) : (
+                <input
+                  {...props}
+                  type={type}
+                  value={form[key]}
+                  className={inputClass}
+                  onChange={(event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))}
+                />
+              )}
             </label>
           ))}
           <label className="grid gap-1 text-xs font-semibold text-[var(--text-secondary)]">
@@ -173,7 +195,6 @@ function MemberEditor({ member, equipo, onClose, onSave }) {
               {legacyState && <option value={legacyState}>{legacyState}</option>}
             </select>
           </label>
-          <datalist id="ef-segmentos">{segmentos.map((value) => <option key={value} value={value} />)}</datalist>
           <datalist id="ef-campanas">{campanas.map((value) => <option key={value} value={value} />)}</datalist>
         </fieldset>
         <div className="shrink-0 border-t border-[var(--border-subtle)] px-5 py-4">
@@ -230,8 +251,8 @@ const EquipoRow = memo(function EquipoRow({ entry, linked, onEdit }) {
       </td>
       <td className="px-3 py-2.5">
         <p title={entry.campana} className="truncate text-[11px] font-semibold text-[var(--text-primary)]">{entry.campana || '—'}</p>
-        <p title={[member.sede, member.segmento].filter(Boolean).join(' · ')} className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
-          {[member.sede, member.segmento].filter(Boolean).join(' · ') || '—'}
+        <p title={[member.sede, entry.segmento === UNMAPPED_SEGMENT ? member.segmento : entry.segmento].filter(Boolean).join(' · ')} className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
+          {[member.sede, entry.segmento].filter(Boolean).join(' · ')}
         </p>
       </td>
       <td className="px-3 py-2.5">
@@ -346,12 +367,12 @@ export default function EquipoFormacion() {
     member,
     name: fullName(member),
     estado: upper(member.estado),
-    segmento: upper(member.segmento),
+    segmento: normalizeSegment(member.segmento) || UNMAPPED_SEGMENT,
     campana: campanaOf(member),
     cargo: upper(member.cargo_funcional),
     searchable: searchKey([
       member.documento, fullName(member), member.nombres_completos, member.apellido_paterno, member.apellido_materno,
-      member.sede, member.segmento, member.campana, member.subcampana, member.cargo_contractual,
+      member.sede, member.segmento, normalizeSegment(member.segmento), member.campana, member.subcampana, member.cargo_contractual,
       member.cargo_funcional, member.estado, member.usuario_alix,
     ].join(' ')),
   })), [equipo])
@@ -367,11 +388,12 @@ export default function EquipoFormacion() {
       if (matchesCargo(entry, 'JEFATURAS')) stats.jefes++
       if (matchesCargo(entry, 'SUPERVISORES')) stats.supervisores++
       if (matchesCargo(entry, 'FORMADORES')) stats.formadores++
-      if (entry.segmento) segmentCounts.set(entry.segmento, (segmentCounts.get(entry.segmento) || 0) + 1)
+      segmentCounts.set(entry.segmento, (segmentCounts.get(entry.segmento) || 0) + 1)
       if (!filters.segmento || entry.segmento === filters.segmento) campaigns.push(entry.campana)
       roles.push(entry.cargo)
     }
-    return { segmentCounts, segmentos: optionsFrom([...segmentCounts.keys()]), campanas: optionsFrom(campaigns), cargos: optionsFrom(roles), stats }
+    const segmentos = segmentCounts.has(UNMAPPED_SEGMENT) ? [...SEGMENTOS_SIU, UNMAPPED_SEGMENT] : SEGMENTOS_SIU
+    return { segmentCounts, segmentos, campanas: optionsFrom(campaigns), cargos: optionsFrom(roles), stats }
   }, [directory, filters.segmento])
 
   const { estado, segmento, campana, cargo } = filters
@@ -472,7 +494,7 @@ export default function EquipoFormacion() {
               <select aria-label="Segmento" value={segmento} className={`${inputClass} !min-h-8 !w-auto max-w-[14rem] !text-xs`}
                 onChange={(event) => changeFilters({ segmento: event.target.value, campana: '' })}>
                 <option value="">Todos los segmentos</option>
-                {options.segmentos.map((value) => <option key={value} value={value}>{value} ({options.segmentCounts.get(value)})</option>)}
+                {options.segmentos.map((value) => <option key={value} value={value}>{value} ({options.segmentCounts.get(value) || 0})</option>)}
               </select>
               <select aria-label="Campaña" value={campana} className={`${inputClass} !min-h-8 !w-auto max-w-[14rem] !text-xs`}
                 onChange={(event) => changeFilters({ campana: event.target.value })}>
