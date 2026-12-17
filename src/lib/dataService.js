@@ -248,6 +248,41 @@ export function isBajaCapacitacion(row) {
   ) && s !== 'ASISTIO' && s !== 'A' && s !== 'I-OP';
 }
 
+export function normalizarSiglaControlAsistencia(value) {
+  const sigla = String(value ?? '').trim().toUpperCase();
+  if (sigla === 'IOP' || sigla === 'I-OP' || sigla.includes('INGRESO A OPERACION') || sigla.includes('INGRESO OP')) return 'I-OP';
+  return ['A', 'B', 'FI', 'FJ', 'I-OP', 'S', 'SUS'].includes(sigla) ? sigla : '';
+}
+
+export function esDescuentoControlAsistencia(row) {
+  const procede = String(row.procede || '').trim().toUpperCase();
+  const autoriza = String(row.autoriza_rys || '').trim().toUpperCase();
+  const fecha = row.fecha_registro || row.created_at || row.fecha_baja;
+  return autoriza === 'SI' || procede === 'PROCEDE' || procede === 'APROBADO' ||
+    Boolean(fecha && isDescuentoVencido48h(fecha) && procede !== 'NO' && procede !== 'NO PROCEDE' && autoriza !== 'NO');
+}
+
+export function estadoFinalCohorteAsistencia(row, historial, descuentoAutorizado) {
+  const motivo = row.motivo_baja || row.motivo;
+  const sigla = normalizarSiglaControlAsistencia(row.sigla);
+  const asistencias = historial.map(item => normalizarSiglaControlAsistencia(item.sigla));
+  if (asistencias.includes('I-OP')) return 'I-OP';
+
+  const tieneDescuento = descuentoAutorizado || historial.some(item => (
+    item.isDescuento || String(item.estado || '').toUpperCase() === 'DESCUENTO' ||
+    String(item.motivo_baja || item.motivo || '').toUpperCase().includes('DESCUENTO') ||
+    String(item.sigla || '').toUpperCase() === 'DESC'
+  ));
+  if (tieneDescuento) return 'DESCUENTO';
+
+  const esBaja = isBajaCapacitacion(row) || sigla === 'B' || String(row.estado || '').toUpperCase() === 'CESADO';
+  if (!asistencias.includes('A') && (esBaja || isBajaDia1(motivo, sigla, { ...row, hasAttendance: false }) ||
+    isBajaDia1(motivo, sigla, row) || historial.some(item => isBajaDia1Motivo(item.motivo_baja || item.motivo || item.observacion_estado || item.observacion || item.estado)))) {
+    return 'BAJA DIA 1';
+  }
+  return esBaja ? 'CESADO' : 'ACTIVO';
+}
+
 /**
  * Determina si un registro de descuento está aprobado o si ya venció el plazo legal
  * de 48 horas hábiles en Perú (excluyendo domingos y feriados nacionales).

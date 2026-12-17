@@ -24,12 +24,11 @@ import {
   ChevronsLeft,
   ChevronsRight
 } from 'lucide-react';
-import { fetchDashboardData, fetchConsolidadoOnDemand, fetchConsolidadoBySearch, fetchCondicionesNominaAsistencia, isBajaCapacitacion, isBajaDia1, parseFechaAsistencia } from '../lib/dataService';
+import { fetchDashboardData, fetchConsolidadoOnDemand, fetchConsolidadoBySearch, fetchCondicionesNominaAsistencia, esDescuentoControlAsistencia, estadoFinalCohorteAsistencia, isBajaDia1, normalizarSiglaControlAsistencia as normalizeSigla, parseFechaAsistencia } from '../lib/dataService';
 import { isBajaDia1Motivo } from '../lib/bajaDia1Rules';
 import { isCampanaProyectada, normalize2026Period } from '../lib/dashboardAnalytics';
 import { exportToExcel } from '../lib/exportExcel';
 import AsistenciaCeldaEditorModal from './AsistenciaCeldaEditorModal';
-import { isDescuentoVencido48h } from '../lib/businessHoursUtils';
 
 const MIN_PERIODO_2026 = '202601';
 
@@ -144,12 +143,6 @@ function normalizeSemana(label, trabajo, archivo) {
   const s = String(raw).trim().toUpperCase();
   const num = s.replace(/\D/g, '');
   return num ? `SEM ${num}` : s;
-}
-
-function normalizeSigla(value) {
-  const sigla = normalizeText(value, '').toUpperCase();
-  if (sigla === 'IOP' || sigla === 'I-OP' || sigla.includes('INGRESO A OPERACION') || sigla.includes('INGRESO OP')) return 'I-OP';
-  return ['A', 'B', 'FI', 'FJ', 'I-OP', 'S', 'SUS'].includes(sigla) ? sigla : '';
 }
 
 function parseLocalDate(value) {
@@ -1099,17 +1092,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
 
     // 1. Añadir únicamente los descuentos efectivamente aprobados por RyS (o vencidos) acotados a su grupo/campaña
     (descuentos || []).forEach(d => {
-      const procedeStr = String(d.procede || '').trim().toUpperCase();
-      const rysStr = String(d.autoriza_rys || '').trim().toUpperCase();
-      
-      // REGLA OFICIAL: Debe seguir apareciendo en Control de Asistencia hasta que el Jefe de RyS lo apruebe
-      const isAprobadoRyS = rysStr === 'SI' || procedeStr === 'PROCEDE' || procedeStr === 'APROBADO';
-      const regTime = d.fecha_registro || d.created_at || d.fecha_baja;
-      const isVencido = regTime && isDescuentoVencido48h(regTime) && procedeStr !== 'NO' && procedeStr !== 'NO PROCEDE' && rysStr !== 'NO';
-
-      if (!isAprobadoRyS && !isVencido) {
-        return;
-      }
+      if (!esDescuentoControlAsistencia(d)) return;
 
       // Si hay filtro de grupo activo en la vista, asegurar que corresponda al grupo
       if (filters.gpe && filters.gpe !== 'Todas' && d.grupo_cap) {
@@ -1205,20 +1188,6 @@ export default function ConsolidadoPowerBI({ userProfile }) {
     const stateMap = new Map();
 
     const computeStateForGroup = (doc, row, rows) => {
-      const motivo = row?.motivo_baja || row?.motivo;
-      const sigla = normalizeSigla(row?.sigla);
-
-      const hasAnyIop = sigla === 'I-OP' || rows.some(r => normalizeSigla(r.sigla) === 'I-OP');
-
-      // PRIORIDAD SUPREMA: Si el asesor tiene pase a operación (I-OP) en este grupo, es un INGRESO REAL.
-      // Jamás se excluye ni se marca como descuento si ya ingresó a operar formalmente.
-      if (hasAnyIop || sigla === 'I-OP') return 'I-OP';
-
-      const hasAttendedTraining = rows.some(r => {
-        const s = normalizeSigla(r.sigla);
-        return s === 'A' || s === 'I-OP';
-      });
-
       const rowGpe = normalizeGpe(row._gpe || row.codigo_grupo || row.grupo);
       const rowCamp = normalizeCampana(row._campana || row.campana);
       const isDiscountInThisGroup = 
@@ -1227,36 +1196,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
         (rowGpe && approvedGroupDescSet.has(`${doc}|${rowGpe}`)) ||
         (rowGpe && approvedGroupDescSet.has(`${doc}|${cleanCodeKey(rowGpe)}`));
 
-      const hasDescInRows = rows.some(r => {
-        const st = String(r.estado || '').toUpperCase();
-        const m = String(r.motivo_baja || r.motivo || '').toUpperCase();
-        const sg = String(r.sigla || '').toUpperCase();
-        return st === 'DESCUENTO' || m.includes('DESCUENTO') || sg === 'DESC' || Boolean(r.isDescuento);
-      });
-
-      const isExplicitBajaD1 = isBajaDia1Motivo(motivo) || rows.some(r => isBajaDia1Motivo(r.motivo_baja || r.motivo || r.observacion_estado || r.observacion || r.estado));
-
-      const isExplicitDescLatest = isDiscountInThisGroup || hasDescInRows || String(row?.estado || '').toUpperCase() === 'DESCUENTO' || String(motivo || '').toUpperCase().includes('DESCUENTO') || String(row?.sigla || '').toUpperCase() === 'DESC' || Boolean(row?.isDescuento);
-
-      // 1. Descuento autorizado (acotado a su grupo y si no tiene I-OP)
-      if (isExplicitDescLatest) return 'DESCUENTO';
-
-      // 2. Baja Día 1 (RyS / No Show):
-      // - Si tiene motivo explícito de Baja Día 1 y no asistió a capacitación
-      // - O si la regla isBajaDia1 detecta Baja Día 1 sin asistencia previa
-      // - O si NUNCA asistió a aula (hasAttendedTraining = false) y fue marcado como Baja / Cesado (no show que nunca entró a sala)
-      if (isExplicitBajaD1 && !hasAttendedTraining) return 'BAJA DIA 1';
-      if (!hasAttendedTraining && (isBajaDia1(motivo, sigla, { ...row, hasAttendance: false }) || isBajaDia1(motivo, sigla, row))) return 'BAJA DIA 1';
-      if (!hasAttendedTraining && (sigla === 'B' || isBajaCapacitacion(row) || String(row?.estado || '').toUpperCase() === 'CESADO')) {
-        return 'BAJA DIA 1';
-      }
-
-      // 3. Bajas de Formación (Asistió a clase y luego causó baja en aula)
-      if (isBajaCapacitacion(row) || sigla === 'B' || String(row?.estado || '').toUpperCase() === 'CESADO') {
-        return 'CESADO';
-      }
-
-      return 'ACTIVO';
+      return estadoFinalCohorteAsistencia(row, rows, isDiscountInThisGroup);
     };
 
     for (const [doc, { row }] of latestDocMap.entries()) {

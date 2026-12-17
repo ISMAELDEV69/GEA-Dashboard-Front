@@ -33,8 +33,10 @@ import {
   MessageSquare
 } from 'lucide-react'
 import { exportToExcel } from '../lib/exportExcel'
-import { fetchMotivosBajasData, invalidateCache, parseFechaAsistencia, isBajaCapacitacion, isBajaDia1, normalizarMotivo } from '../lib/dataService'
+import { fetchMotivosBajasData, invalidateCache, parseFechaAsistencia, esDescuentoControlAsistencia, estadoFinalCohorteAsistencia, isBajaCapacitacion, isBajaDia1, normalizarMotivo } from '../lib/dataService'
 import { isDescuentoVencido48h } from '../lib/businessHoursUtils'
+import SeguimientoDiarioBajas from './SeguimientoDiarioBajas'
+import { claveBajaCohorte, confirmarBajasCapacitacion } from '../lib/seguimientoBajas'
 
 // Meta global de deserción corporativa (≤40%)
 const META_DESERCION = 40;
@@ -74,7 +76,7 @@ export default function MotivosBajasBI() {
   const [data, setData] = useState({ consolidado: [], capacidades: [], nominas: [], postulantes: [], descuentos: [] });
 
   // Filtros
-  const [activeTab, setActiveTab] = useState('DASHBOARD'); // 'DASHBOARD' | 'CONSOLIDADO_BAJAS' | 'CONSOLIDADO_DESCUENTOS'
+  const [activeTab, setActiveTab] = useState('DASHBOARD');
   const [selectedSegmento, setSelectedSegmento] = useState('TODAS');
   const [selectedCampana, setSelectedCampana] = useState('TODAS');
   const [selectedGrupo, setSelectedGrupo] = useState('TODAS');
@@ -201,6 +203,9 @@ export default function MotivosBajasBI() {
   const enrichedConsolidado = useMemo(() => {
     const list = data.consolidado || [];
     const result = new Array(list.length);
+    const descuentosAutorizados = new Set((data.descuentos || []).filter(esDescuentoControlAsistencia).map(d =>
+      claveBajaCohorte(normalizeText(d.dni_ce || d.documento), normalizeCampana(d.campana), normalizeGpe(d.grupo_cap || d.grupo))
+    ));
 
     for (let i = 0; i < list.length; i++) {
       const row = list[i];
@@ -224,8 +229,7 @@ export default function MotivosBajasBI() {
       const sigla = normalizeText(row.sigla).toUpperCase();
       const txtMotivo = normalizeText(row.motivo_baja || row.motivo);
       const isDia1 = isBajaDia1(txtMotivo, sigla, row);
-      const isBaja = !isDia1 && isBajaCapacitacion(row);
-      const motivoClean = isBaja ? normalizarMotivo(txtMotivo) : '';
+      const motivoClean = txtMotivo ? normalizarMotivo(txtMotivo) : '';
 
       const formadorName = normalizeText(row.nombre_formador || row.formador || row.formador_nombre || cap?.formador_documento, 'SIN FORMADOR').toUpperCase();
 
@@ -253,13 +257,13 @@ export default function MotivosBajasBI() {
 
       const modalidad = (cap?.modalidad || persona?.modalidad || row.modalidad || 'PRESENCIAL').toUpperCase().trim();
 
-      const fRecord = row.fecha_registro_asistencia ? parseFechaAsistencia(row.fecha_registro_asistencia) : null;
+      const rawF = row.fecha_registro_asistencia || row.fecha_asistencia || row._fecha;
+      const fRecord = parseFechaAsistencia(rawF);
       const rawSigla = String(row.sigla || row.sigla_asistencia || '').toUpperCase().trim();
       const isOjtPhase = rawSigla === 'OJT' || Boolean(rowFechaInicioOjt && fRecord && fRecord >= rowFechaInicioOjt);
       const faseBaja = isOjtPhase ? 'OJT' : 'TEÓRICA';
 
       let fechaFormatted = '-';
-      const rawF = row.fecha_registro_asistencia || row.fecha_asistencia || row._fecha;
       if (rawF) {
         const str = String(rawF).trim();
         if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
@@ -285,15 +289,16 @@ export default function MotivosBajasBI() {
         _segmento: rowSegmento,
         _formador: formadorName,
         _sigla: sigla,
-        _isBaja: isBaja,
+        _isBaja: false,
         _isDia1: isDia1,
         _motivo: motivoClean,
         _fecha: fRecord,
         _fecha_inicio_ojt: rowFechaInicioOjt
       };
     }
-    return result;
-  }, [data.consolidado, getCapInfo, candidatesMap]);
+    return confirmarBajasCapacitacion(result, descuentosAutorizados, estadoFinalCohorteAsistencia,
+      row => row._sigla === 'B' || isBajaCapacitacion(row));
+  }, [data.consolidado, data.descuentos, getCapInfo, candidatesMap]);
 
   // Filtros en cascada
   const filterOptions = useMemo(() => {
@@ -914,7 +919,7 @@ export default function MotivosBajasBI() {
           <div className="w-3 h-3 rounded-full bg-cyan-500 shadow-[0_0_8px_rgba(6,182,212,0.6)] animate-pulse" />
           
           {/* Switcher de Vistas: Dashboard vs Consolidado de Bajas vs Consolidado de Descuentos */}
-          <div className="flex items-center bg-[var(--bg-elevated)] p-1 rounded-xl border border-[var(--border-normal)] shadow-inner gap-1">
+          <div className="flex flex-wrap items-center bg-[var(--bg-elevated)] p-1 rounded-xl border border-[var(--border-normal)] shadow-inner gap-1">
             <button
               onClick={() => { setActiveTab('DASHBOARD'); setCurrentPage(1); }}
               className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
@@ -942,6 +947,20 @@ export default function MotivosBajasBI() {
               }`}>
                 {uniqueBajas.length}
               </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={activeTab === 'SEGUIMIENTO_DIARIO'}
+              onClick={() => setActiveTab('SEGUIMIENTO_DIARIO')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
+                activeTab === 'SEGUIMIENTO_DIARIO'
+                  ? 'bg-gradient-to-r from-rose-600 to-pink-700 text-white shadow-md shadow-rose-500/20'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)]'
+              }`}
+            >
+              <Calendar size={14} />
+              <span>Seguimiento diario</span>
             </button>
 
             <button
@@ -1042,7 +1061,14 @@ export default function MotivosBajasBI() {
       </div>
 
       {/* ── CONTENIDO PRINCIPAL: DASHBOARD, CONSOLIDADO DE BAJAS O CONSOLIDADO DE DESCUENTOS ── */}
-      {activeTab === 'CONSOLIDADO_DESCUENTOS' ? (
+      {activeTab === 'SEGUIMIENTO_DIARIO' ? (
+        <SeguimientoDiarioBajas
+          bajas={uniqueBajas}
+          asistencias={filteredData}
+          fase={selectedFaseBaja}
+          onFaseChange={fase => { setSelectedFaseBaja(fase); setCurrentPage(1); }}
+        />
+      ) : activeTab === 'CONSOLIDADO_DESCUENTOS' ? (
         <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden bg-[var(--bg-card)] border border-[var(--border-normal)] rounded-xl p-3 shadow-xs">
           
           {/* Barra de Herramientas y Filtros Internos de Descuentos */}
