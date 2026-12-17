@@ -3162,7 +3162,7 @@ export function fetchGruposConMetas(bypassCache = false) {
   })
 }
 
-export async function saveGrupoMetas(grupoCodigo, reclutadoresMetas, grupoContext = {}) {
+export async function saveGrupoMetas(grupoCodigo, reclutadoresMetas, grupoContext = {}, { notificar = true } = {}) {
   if (DB_MODE !== 'supabase') throw new Error('El guardado de equipos requiere Supabase.')
 
   const { data: version, error } = await supabase.rpc('guardar_equipo_rys', {
@@ -3191,7 +3191,7 @@ export async function saveGrupoMetas(grupoCodigo, reclutadoresMetas, grupoContex
 
   invalidateCache('grupos_con_metas')
   invalidateCache('kpi_reclutadores')
-  if (typeof window !== 'undefined') {
+  if (notificar && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('gea-data-mutation', {
       detail: { grupo_codigo: grupoCodigo, campana: grupoContext.campana, source: 'asignacion_equipo_rys' },
     }))

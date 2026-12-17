@@ -2,12 +2,13 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Target, Users, Check, X,
-  Loader2, AlertCircle, Edit, Save, Search, RotateCcw
+  Loader2, AlertCircle, Edit, Save, Search, RotateCcw, FileUp
 } from 'lucide-react'
 import { fetchGruposConMetas, fetchReclutadoresFull, saveGrupoMetas, updateGrupoCapacidadField } from '../lib/dataService'
 import { resolvePeriodoIngreso, normalize2026Period } from '../lib/dashboardAnalytics'
 import { esAreaEquipoRyS, metasRecruiterKey, tipoParticipacionRyS } from '../lib/metasNomina'
 import MetasCumplimientoDia1, { ParticipacionRyS } from './MetasCumplimientoDia1'
+import MetasImportacionRyS from './MetasImportacionRyS'
 import PageLayout from './ui/PageLayout'
 import PageHeader from './ui/PageHeader'
 import Card from './ui/Card'
@@ -149,6 +150,7 @@ export default function MetasManagement({ currentRole }) {
 
   // Modal State
   const [assignmentOpen, setAssignmentOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [assignmentCampaign, setAssignmentCampaign] = useState('')
   const [editingGrupoKey, setEditingGrupoKey] = useState(null)
   const editingGrupo = editingGrupoKey === null ? null : grupos.find(grupo => getGroupKey(grupo) === editingGrupoKey)
@@ -241,10 +243,10 @@ export default function MetasManagement({ currentRole }) {
 
   useEffect(() => {
     const prev = document.body.style.overflow
-    if (assignmentOpen) document.body.style.overflow = 'hidden'
+    if (assignmentOpen || importOpen) document.body.style.overflow = 'hidden'
     else document.body.style.overflow = prev
     return () => { document.body.style.overflow = prev }
-  }, [assignmentOpen])
+  }, [assignmentOpen, importOpen])
 
   // ── Opciones de Filtro en Cascada (Alimentadas de Capacidad R&S) ──
   // Períodos: Lista TODOS los periodos existentes en Capacidad R&S (sin ser bloqueado por la semana)
@@ -468,13 +470,18 @@ export default function MetasManagement({ currentRole }) {
         subtitle="Asigna objetivos individuales de RQ y Día 1 a los grupos de Reclutamiento y Recuperado."
         icon={Target}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
               Reclutamiento y Recuperado
             </span>
             {canAssign && (
               <button type="button" onClick={openAssignment} className="btn-primary inline-flex items-center gap-2">
                 <Users size={16} /> Asignar equipo
+              </button>
+            )}
+            {canAssign && (
+              <button type="button" onClick={() => setImportOpen(true)} disabled={loading} className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-normal)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-bold hover:bg-[var(--bg-muted)] disabled:opacity-50">
+                <FileUp size={14} /> Importar Excel
               </button>
             )}
             <button
@@ -794,6 +801,7 @@ export default function MetasManagement({ currentRole }) {
       </>}
 
       {/* Edit Goal / Team Modal */}
+      {canAssign && importOpen && <MetasImportacionRyS grupos={grupos} reclutadores={reclutadores} onClose={() => setImportOpen(false)} />}
       {assignmentOpen && createPortal(
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6"
