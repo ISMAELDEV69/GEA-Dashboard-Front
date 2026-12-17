@@ -804,7 +804,7 @@ export default function App() {
                       {/* 4. Metas y Equipos */}
                       <KeepAliveView viewId="metas" activeView={activeView}>
                         {navItems.some(i => i.id === 'metas') && (
-                          <MetasManagement postulantes={postulantes} asistencias={asistencias} />
+                          <MetasManagement currentRole={currentRole} />
                         )}
                       </KeepAliveView>
 

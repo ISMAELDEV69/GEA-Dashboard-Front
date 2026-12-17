@@ -1,14 +1,21 @@
-import React, { useState, useEffect, useCallback, useMemo, Fragment } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Target, Users, Check, X,
-  Loader2, AlertCircle, Edit, Save, HelpCircle, Search, RotateCcw
+  Loader2, AlertCircle, Edit, Save, Search, RotateCcw
 } from 'lucide-react'
 import { fetchGruposConMetas, fetchReclutadoresFull, saveGrupoMetas, updateGrupoCapacidadField } from '../lib/dataService'
 import { resolvePeriodoIngreso, normalize2026Period } from '../lib/dashboardAnalytics'
+import { metasRecruiterKey, tipoParticipacionRyS } from '../lib/metasNomina'
+import MetasCumplimientoDia1, { ParticipacionRyS } from './MetasCumplimientoDia1'
 import PageLayout from './ui/PageLayout'
 import PageHeader from './ui/PageHeader'
 import Card from './ui/Card'
+
+const getGroupKey = grupo => JSON.stringify([
+  grupo.grupo_codigo, grupo.campana_nombre || grupo.campana, grupo.periodo,
+  grupo.semana_label || grupo.semana
+])
 
 // Normalizador oficial de segmento idéntico a ResumenCapacitacion y Capacidad R&S
 const normalizeSegmento = (rawSeg, campana) => {
@@ -110,9 +117,9 @@ const getSemanaStr = (g) => {
 }
 
 const matchSemana = (valA, valB) => {
-  if (!valA || !valB) return false
-  const strB = String(valB).trim().toUpperCase()
+  const strB = String(valB || '').trim().toUpperCase()
   if (strB === 'TODOS' || strB === 'TODAS' || !strB) return true
+  if (!valA) return false
   const numA = parseInt(String(valA).replace(/\D/g, ''), 10)
   const numB = parseInt(String(valB).replace(/\D/g, ''), 10)
   if (!isNaN(numA) && !isNaN(numB)) return numA === numB
@@ -125,7 +132,9 @@ const isGrupoSegmentoMatch = (g, targetSegmento) => {
   return normG === String(targetSegmento).trim().toUpperCase()
 }
 
-export default function MetasManagement({ postulantes = [], asistencias = [] }) {
+export default function MetasManagement({ currentRole }) {
+  const [vista, setVista] = useState('asignacion')
+  const canAssign = ['admin', 'jefe_rys'].includes(currentRole)
   const [grupos, setGrupos] = useState([])
   const [reclutadores, setReclutadores] = useState([])
   const [loading, setLoading] = useState(true)
@@ -139,13 +148,28 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
   const [filterGrupo, setFilterGrupo] = useState('')
 
   // Modal State
-  const [editingGrupo, setEditingGrupo] = useState(null)
+  const [assignmentOpen, setAssignmentOpen] = useState(false)
+  const [assignmentCampaign, setAssignmentCampaign] = useState('')
+  const [editingGrupoKey, setEditingGrupoKey] = useState(null)
+  const editingGrupo = editingGrupoKey === null ? null : grupos.find(grupo => getGroupKey(grupo) === editingGrupoKey)
+  const editable = canAssign && editingGrupo?.meta_dia_1_origen === 'capacidad'
   const [selectedRecs, setSelectedRecs] = useState([]) // Array of { reclutador_id, nombre_completo, meta_rq_individual, meta_dia_1_individual }
+  const [originalTeam, setOriginalTeam] = useState([])
+  const [draftVersion, setDraftVersion] = useState(null)
+  const resultadosEquipo = [...(editingGrupo?.reclutadores_metas || []), ...(editingGrupo?.apoyos_nomina || [])]
+  const resultadosPorReclutador = new Map(resultadosEquipo.map(rec => [metasRecruiterKey(rec), rec]))
+  const reclutadoresSeleccionados = new Set(selectedRecs.map(metasRecruiterKey))
+  const apoyosEnDetalle = resultadosEquipo.filter(rec =>
+    rec.conteo_individual > 0 && !reclutadoresSeleccionados.has(metasRecruiterKey(rec)))
   const [recruiterSearch, setRecruiterSearch] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(null)
+  const [saveError, setSaveError] = useState(null)
+  const loadRequest = useRef(0)
+  const rosterLoaded = useRef(false)
 
-  const loadData = useCallback(async (isInit = false) => {
+  const loadData = useCallback(async (isInit = false, reloadTeam = !rosterLoaded.current) => {
+    const request = ++loadRequest.current
     if (!isInit) {
       setLoading(true)
       setError(null)
@@ -154,15 +178,19 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
       // Forzar lectura fresca de grupos con metas
       const [gData, rData] = await Promise.all([
         fetchGruposConMetas(true),
-        fetchReclutadoresFull()
+        reloadTeam ? fetchReclutadoresFull() : null
       ])
+      if (request !== loadRequest.current) return
       // Filtrar estrictamente: solo grupos traídos por RECLUTAMIENTO (se excluye RECUPERADO, TRASLADO, etc.)
       const recluGrupos = (gData || []).filter(g => {
         const area = String(g.area_traslado || '').trim().toUpperCase()
         return (area === 'RECLUTAMIENTO' || area.includes('RECLUTA')) && !area.includes('RECUPER')
       })
       setGrupos(recluGrupos)
-      setReclutadores((rData || []).filter(r => r.activo))
+      if (rData) {
+        setReclutadores(rData.filter(r => r.activo))
+        rosterLoaded.current = true
+      }
 
       if (isInit && recluGrupos && recluGrupos.length > 0) {
         // Encontrar los periodos disponibles
@@ -187,19 +215,29 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
         setFilterCampana('Todos')
       }
     } catch (err) {
+      if (request !== loadRequest.current) return
       console.error('Error al cargar metas:', err)
       setError(`Error al cargar metas de grupos y reclutadores: ${err.message || err}`)
     } finally {
-      setLoading(false)
+      if (request === loadRequest.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
     loadData(true)
     const handleRefresh = () => loadData(false)
+    // Los cambios de otra sesión se recogen con el módulo visible para evitar
+    // recargar toda la nómina por cada marca de otro usuario.
+    const refreshTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      if (document.querySelector('[data-keep-alive="metas"][aria-hidden="true"]')) return
+      handleRefresh()
+    }, 300_000 + Math.round(Math.random() * 30_000))
     window.addEventListener('gea-global-refresh', handleRefresh)
     window.addEventListener('gea-data-mutation', handleRefresh)
     return () => {
+      loadRequest.current++
+      window.clearInterval(refreshTimer)
       window.removeEventListener('gea-global-refresh', handleRefresh)
       window.removeEventListener('gea-data-mutation', handleRefresh)
     }
@@ -207,10 +245,10 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
 
   useEffect(() => {
     const prev = document.body.style.overflow
-    if (editingGrupo) document.body.style.overflow = 'hidden'
+    if (assignmentOpen) document.body.style.overflow = 'hidden'
     else document.body.style.overflow = prev
     return () => { document.body.style.overflow = prev }
-  }, [editingGrupo])
+  }, [assignmentOpen])
 
   // ── Opciones de Filtro en Cascada (Alimentadas de Capacidad R&S) ──
   // Períodos: Lista TODOS los periodos existentes en Capacidad R&S (sin ser bloqueado por la semana)
@@ -299,34 +337,55 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
     })
   }, [grupos, filterPeriodo, filterSemana, filterSegmento, filterCampana, filterGrupo])
 
-  const handleEditClick = (g) => {
-    setEditingGrupo(g)
-    // Deep clone
-    setSelectedRecs(g.reclutadores_metas.map(rm => ({ ...rm })))
+  const officialGroups = grupos.filter(g =>
+    g.meta_dia_1_origen === 'capacidad' && isGrupoPeriodoMatch(g, filterPeriodo)
+  )
+  const assignmentCampaigns = [...new Set(officialGroups.map(g => g.campana_nombre))].sort()
+  const assignmentGroups = officialGroups.filter(g => g.campana_nombre === assignmentCampaign)
+  const selectAssignmentGroup = (group) => {
+    const team = (group?.reclutadores_metas || []).map(rec => ({ ...rec, tipo_asignacion: rec.tipo_asignacion || 'titular' }))
+    setEditingGrupoKey(group ? getGroupKey(group) : null)
+    setSelectedRecs(team)
+    setOriginalTeam(team)
+    setDraftVersion(group?.equipo_version || null)
     setRecruiterSearch('')
     setSaveSuccess(null)
+    setSaveError(null)
+  }
+  const handleEditClick = (group) => {
+    setAssignmentCampaign(group.campana_nombre)
+    selectAssignmentGroup(group)
+    setAssignmentOpen(true)
+  }
+  const openAssignment = () => {
+    setAssignmentCampaign(assignmentCampaigns.includes(filterCampana) ? filterCampana : '')
+    selectAssignmentGroup(null)
+    setAssignmentOpen(true)
   }
 
   const handleToggleRecruiter = (rec) => {
-    const exists = selectedRecs.some(r => r.reclutador_id === rec.id || r.nombre_completo === rec.nombre_completo)
-    if (exists) {
-      setSelectedRecs(prev => prev.filter(r => r.reclutador_id !== rec.id && r.nombre_completo !== rec.nombre_completo))
+    setSaveSuccess(null)
+    const key = metasRecruiterKey(rec)
+    if (reclutadoresSeleccionados.has(key)) {
+      setSelectedRecs(prev => prev.filter(r => metasRecruiterKey(r) !== key))
     } else {
       setSelectedRecs(prev => [...prev, {
         reclutador_id: rec.id,
         nombre_completo: rec.nombre_completo,
         documento: rec.documento || null,
         alias: rec.alias || null,
+        tipo_asignacion: 'titular',
         meta_rq_individual: 0,
         meta_dia_1_individual: 0
       }])
     }
   }
 
-  const handleMetaChange = (recId, field, value) => {
-    const val = parseInt(value, 10) || 0
+  const handleMetaChange = (key, field, value) => {
+    setSaveSuccess(null)
+    const val = field === 'tipo_asignacion' ? value : Math.max(0, parseInt(value, 10) || 0)
     setSelectedRecs(prev => prev.map(r => {
-      if (r.reclutador_id === recId || r.nombre_completo === recId) {
+      if (metasRecruiterKey(r) === key) {
         return { ...r, [field]: val }
       }
       return r
@@ -334,51 +393,69 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
   }
 
   const handleSave = async () => {
-    if (!editingGrupo) return
+    if (!editable || saving) return
+    if (selectedRecs.some(rec => !rec.reclutador_id)) {
+      setSaveError('Vuelve a seleccionar en el directorio los reclutadores de la asignación anterior que no tienen un ID confirmado.')
+      return
+    }
     setSaving(true)
     setSaveSuccess(null)
+    setSaveError(null)
     try {
-      await saveGrupoMetas(editingGrupo.grupo_codigo, selectedRecs, {
+      const assignments = selectedRecs.map(rec => {
+        const actual = resultadosPorReclutador.get(metasRecruiterKey(rec))
+        return {
+          ...rec,
+          conteo_individual: actual?.conteo_individual ?? 0,
+          conectados_dia_1_individual: actual?.conectados_dia_1_individual ?? 0,
+        }
+      })
+      const version = await saveGrupoMetas(editingGrupo.grupo_codigo, assignments, {
+        version: draftVersion,
         periodo: editingGrupo.periodo,
         semana: editingGrupo.semana_label || editingGrupo.semana,
-        segmento: editingGrupo.segmento,
         campana: editingGrupo.campana_nombre || editingGrupo.campana,
-        sede: editingGrupo.sede,
-        modalidad: editingGrupo.modalidad,
-        horario: editingGrupo.horario,
-        fecha: editingGrupo.fecha_inicio || editingGrupo.fecha_registro,
-        fecha_ingreso_op: editingGrupo.fecha_ingreso_op,
-        rq: editingGrupo.rq_solicitado,
-        meta_dia_0: editingGrupo.meta_dia_0,
-        meta_dia_1: editingGrupo.meta_dia_1,
         lista_actual: editingGrupo.lista_actual,
         conectados_dia_0: editingGrupo.conectados_dia_0,
         conectados_dia_1_grupal: editingGrupo.conectados_dia_1_grupal,
-        total_dia_1: editingGrupo.conectados_dia_1_grupal,
       })
-      setSaveSuccess('Metas de grupo guardadas con éxito!')
-      setTimeout(() => {
-        setEditingGrupo(null)
-        loadData()
-      }, 1000)
+      setDraftVersion(version)
+      setOriginalTeam(selectedRecs)
+      setSaveSuccess('Equipo y metas guardados')
     } catch (err) {
       console.error(err)
-      setError('Error al guardar las metas del grupo.')
+      setSaveError(err.message || 'No se pudo guardar el equipo.')
     } finally {
       setSaving(false)
     }
   }
 
+  const originalByKey = new Map(originalTeam.map(rec => [metasRecruiterKey(rec), rec]))
+  const added = selectedRecs.filter(rec => !originalByKey.has(metasRecruiterKey(rec)))
+  const removed = originalTeam.filter(rec => !reclutadoresSeleccionados.has(metasRecruiterKey(rec)))
+  const modified = selectedRecs.filter(rec => {
+    const original = originalByKey.get(metasRecruiterKey(rec))
+    return original && (rec.tipo_asignacion !== original.tipo_asignacion ||
+      rec.meta_rq_individual !== original.meta_rq_individual || rec.meta_dia_1_individual !== original.meta_dia_1_individual)
+  })
+  const hasTeamChanges = added.length + removed.length + modified.length > 0
+
   // Cálculos para el modal
   const sumIndividualRQ = selectedRecs.reduce((acc, r) => acc + (r.meta_rq_individual || 0), 0)
-  const sumIndividualDia1 = selectedRecs.reduce((acc, r) => acc + (r.meta_dia_1_individual || 0), 0)
+  const sumIndividualDia1 = selectedRecs.reduce((acc, r) => acc + (Number(r.meta_dia_1_individual) || 0), 0)
+  const metaDia1Grupal = editingGrupo?.meta_dia_1_grupal
+  const saldoDia1 = metaDia1Grupal == null ? null : metaDia1Grupal - sumIndividualDia1
+  let saldoDia1Label = 'Sin meta definida en Capacidad'
+  if (saldoDia1 > 0) saldoDia1Label = `${saldoDia1} por repartir`
+  if (saldoDia1 < 0) saldoDia1Label = `${Math.abs(saldoDia1)} por encima de la meta`
+  if (saldoDia1 === 0) saldoDia1Label = 'Meta repartida'
 
   // Filtrado de reclutadores en modal
   const filteredReclutadores = reclutadores.filter(r => 
     r.nombre_completo.toLowerCase().includes(recruiterSearch.toLowerCase())
   )
 
-  if (loading) {
+  if (loading && grupos.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-20 gap-4">
         <Loader2 size={32} className="text-indigo-400 animate-spin" />
@@ -399,9 +476,14 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
               Área: Reclutamiento
             </span>
+            {canAssign && (
+              <button type="button" onClick={openAssignment} className="btn-primary inline-flex items-center gap-2">
+                <Users size={16} /> Asignar equipo
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => loadData(false)}
+              onClick={() => loadData(false, true)}
               className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[var(--border-normal)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-muted)] text-[var(--text-primary)] font-bold text-xs transition-all active:scale-95 cursor-pointer shadow-xs"
               title="Recargar grupos frescos de Capacidad R&S"
             >
@@ -459,6 +541,17 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
         </div>
       </Card>
 
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Vistas de Metas y Equipos">
+        {[['asignacion', 'Equipos y metas'], ['cumplimiento', 'Cumplimiento Día 1']].map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={vista === value} onClick={() => setVista(value)} className={`rounded-xl border px-3 py-1.5 text-sm font-semibold ${vista === value ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)]' : 'border-[var(--border-normal)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {vista === 'cumplimiento' ? (
+        <MetasCumplimientoDia1 grupos={filteredGrupos} getPeriodo={getCapacidadPeriodo} getSemana={getSemanaStr} getGroupKey={getGroupKey} />
+      ) : <>
       <div className="text-xs text-[var(--text-secondary)] font-medium">
         Mostrando {filteredGrupos.length} grupos
       </div>
@@ -473,12 +566,12 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                 <th colSpan="8" className="bg-[var(--accent)]/10 text-[var(--accent)] border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center uppercase tracking-widest font-black text-xs">
                   {filterSemana === 'Todos' ? 'TODAS LAS SEMANAS' : `SEMANA ${filterSemana}`}
                 </th>
-                <th colSpan="10" className="bg-[var(--table-head-bg)] border-b border-[var(--border-subtle)]"></th>
+                <th colSpan="11" className="bg-[var(--table-head-bg)] border-b border-[var(--border-subtle)]"></th>
               </tr>
               {/* Header row 2: Column Names */}
               <tr className="bg-[var(--table-head-bg)] text-[var(--text-secondary)] font-bold uppercase tracking-wider text-[10px]">
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Grupo</th>
-                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Campaña</th>
+                <th scope="col" className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-left bg-orange-500/10 text-orange-600 dark:text-orange-400">Campaña</th>
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Sede</th>
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Modalidad</th>
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Horario</th>
@@ -490,39 +583,19 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-amber-500/10 text-amber-600 dark:text-amber-400">#</th>
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">Lista Actual</th>
                 <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">Meta Día 0</th>
-                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Conectados Día 0</th>
-                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-amber-500/10 text-amber-600 dark:text-amber-400">Meta Día 1</th>
-                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Conectados Día 1</th>
-                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">Meta Día 1</th>
+                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Día 0 grupal</th>
+                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Día 0 individual</th>
+                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-amber-500/10 text-amber-600 dark:text-amber-400">Meta Día 1 individual</th>
+                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-orange-500/10 text-orange-600 dark:text-orange-400">Día 1 individual real</th>
+                <th className="border-b border-r border-[var(--border-subtle)] px-3 py-2 text-center bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">Meta Día 1 grupal</th>
                 <th className="border-b border-[var(--border-subtle)] px-3 py-2 text-center bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">Total Día 1</th>
               </tr>
             </thead>
           <tbody>
             {filteredGrupos.map(g => {
-              const recsRaw = g.reclutadores_metas || []
+              const recsRaw = [...g.reclutadores_metas, ...(g.apoyos_nomina || [])]
               const recs = recsRaw.map(r => {
                  const recName = r.nombre_completo || '';
-                 const isFromMetasEquipos = g.from_metas_equipos || (r.conteo_individual !== undefined && r.conteo_individual !== null);
-                 
-                 let rqReal = r.conteo_individual;
-                 let dia1Real = r.conectados_dia_1_individual;
-
-                 if (!isFromMetasEquipos) {
-                   const recPostulantes = postulantes.filter(p => 
-                     p.grupo_codigo === g.grupo_codigo && 
-                     p.campana === g.campana_nombre && 
-                     (p.reclutador_id === r.reclutador_id || p.reclutador === recName)
-                   );
-                   rqReal = recPostulantes.length;
-                   dia1Real = recPostulantes.filter(p => {
-                      const asisGroup = asistencias.filter(a => a.postulante_documento === p.documento && a.grupo_codigo === g.grupo_codigo && a.campana === g.campana_nombre);
-                      if (asisGroup.length === 0) return false;
-                      const earliest = asisGroup.map(a => a.fecha_asistencia).sort()[0];
-                      const asis = asisGroup.find(a => a.fecha_asistencia === earliest);
-                      return asis && (asis.sigla_asistencia === 'A' || asis.sigla_asistencia === 'I-OP');
-                   }).length;
-                 }
-                 
                  const parts = recName.split(' ');
                  let alias = r.alias || parts[0];
                  if (!r.alias) {
@@ -533,10 +606,11 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                    }
                  }
 
-                 return { ...r, conteo_individual: rqReal, conectados_dia_1_individual: dia1Real, alias };
+                 return { ...r, alias };
               });
               const rowCount = recs.length > 0 ? recs.length : 1
               const getTrafficColor = (current, target) => {
+                if (target == null) return 'text-[var(--text-muted)]'
                 if (target === 0 && current === 0) return 'text-[var(--text-muted)]'
                 if (current >= target) return 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold'
                 if (current > 0) return 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
@@ -545,14 +619,16 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
               const baseRowClasses = "border-b border-[var(--border-subtle)] transition-colors hover:bg-[var(--bg-muted)]"
 
               return (
-                <React.Fragment key={`${g.grupo_codigo}-${g.campana_nombre}`}>
+                <React.Fragment key={getGroupKey(g)}>
                   <tr className={baseRowClasses}>
                     {/* Left spanned columns */}
                     <td rowSpan={rowCount} className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-mono font-bold text-[var(--text-primary)]">
                       {g.grupo_codigo}
                     </td>
-                    <td rowSpan={rowCount} className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center text-[var(--text-primary)] font-bold truncate max-w-[120px]" title={g.campana_nombre}>
-                      {g.campana_nombre}
+                    <td rowSpan={rowCount} className="border-r border-[var(--border-subtle)] px-3 py-2 text-left align-middle text-[var(--text-primary)]">
+                      <span className="block w-36 whitespace-normal [overflow-wrap:anywhere] font-bold leading-snug sm:w-44 xl:w-48">
+                        {g.campana_nombre || g.campana || 'Sin campaña'}
+                      </span>
                     </td>
                     <td rowSpan={rowCount} className="border-r border-[var(--border-subtle)] p-1 text-center text-[var(--text-secondary)]">
                       <input
@@ -616,12 +692,13 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                       <>
                         <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center text-[var(--text-primary)] cursor-pointer hover:text-[var(--accent)] underline decoration-dashed underline-offset-2" onClick={() => handleEditClick(g)} title={recs[0].documento ? `DNI: ${recs[0].documento} (${recs[0].nombre_completo})` : recs[0].nombre_completo}>
                           <span>{recs[0].alias || recs[0].nombre_completo}</span>
+                          <span className="block"><ParticipacionRyS tipo={tipoParticipacionRyS(recs[0])} /></span>
                           {recs[0].documento && (
                             <span className="block text-[9px] font-mono text-[var(--text-muted)] tracking-wider">[{recs[0].documento}]</span>
                           )}
                         </td>
                         <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold bg-[var(--bg-muted)] text-[var(--text-primary)]">
-                          {recs[0].meta_rq_individual}
+                          {recs[0].meta_rq_individual ?? '—'}
                         </td>
                         <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-black bg-amber-500/10 text-amber-600 dark:text-amber-400">
                           {recs[0].conteo_individual}
@@ -651,8 +728,11 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                     {/* Middle rows continuation */}
                     {recs.length > 0 ? (
                       <>
+                        <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold">
+                          {recs[0].conectados_dia_0_individual}
+                        </td>
                         <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold text-[var(--text-primary)]">
-                          {recs[0].meta_dia_1_individual}
+                          {recs[0].meta_dia_1_individual ?? '—'}
                         </td>
                         <td className={`border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold ${getTrafficColor(recs[0].conectados_dia_1_individual, recs[0].meta_dia_1_individual)}`}>
                           {recs[0].conectados_dia_1_individual}
@@ -660,6 +740,7 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                       </>
                     ) : (
                       <>
+                        <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center text-[var(--text-muted)]">-</td>
                         <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold text-[var(--text-muted)]">-</td>
                         <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold text-[var(--text-muted)]">-</td>
                       </>
@@ -667,7 +748,7 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
 
                     {/* Right spanned columns continuation */}
                     <td rowSpan={rowCount} className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold text-[var(--text-primary)]">
-                      {g.meta_dia_1_grupal}
+                      {g.meta_dia_1_grupal ?? '—'}
                     </td>
                     <td rowSpan={rowCount} className={`px-2 py-1.5 text-center text-lg font-black ${getTrafficColor(g.conectados_dia_1_grupal, g.meta_dia_1_grupal)}`}>
                       {g.conectados_dia_1_grupal}
@@ -675,22 +756,26 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                   </tr>
 
                   {/* Additional rows for recruiters 2+ */}
-                  {recs.slice(1).map((r, idx) => (
-                    <tr key={idx} className={baseRowClasses}>
+                  {recs.slice(1).map(r => (
+                    <tr key={metasRecruiterKey(r)} className={baseRowClasses}>
                       <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center text-[var(--text-primary)] cursor-pointer hover:text-[var(--accent)] underline decoration-dashed underline-offset-2" onClick={() => handleEditClick(g)} title={r.documento ? `DNI: ${r.documento} (${r.nombre_completo})` : r.nombre_completo}>
                         <span>{r.alias || r.nombre_completo}</span>
+                        <span className="block"><ParticipacionRyS tipo={tipoParticipacionRyS(r)} /></span>
                         {r.documento && (
                           <span className="block text-[9px] font-mono text-[var(--text-muted)] tracking-wider">[{r.documento}]</span>
                         )}
                       </td>
                       <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold bg-[var(--bg-muted)] text-[var(--text-primary)]">
-                        {r.meta_rq_individual}
+                        {r.meta_rq_individual ?? '—'}
                       </td>
                       <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-black bg-amber-500/10 text-amber-600 dark:text-amber-400">
                         {r.conteo_individual}
                       </td>
+                      <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold">
+                        {r.conectados_dia_0_individual}
+                      </td>
                       <td className="border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold text-[var(--text-primary)]">
-                        {r.meta_dia_1_individual}
+                        {r.meta_dia_1_individual ?? '—'}
                       </td>
                       <td className={`border-r border-[var(--border-subtle)] px-2 py-1.5 text-center font-bold ${getTrafficColor(r.conectados_dia_1_individual, r.meta_dia_1_individual)}`}>
                         {r.conectados_dia_1_individual}
@@ -710,31 +795,36 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
           No se encontraron grupos que coincidan con los filtros.
         </div>
       )}
+      </>}
 
       {/* Edit Goal / Team Modal */}
-      {editingGrupo && createPortal(
+      {assignmentOpen && createPortal(
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6"
           role="dialog"
           aria-modal="true"
+          aria-labelledby="asignar-equipo-rys"
         >
           <button
             type="button"
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
             aria-label="Cerrar"
-            onClick={() => setEditingGrupo(null)}
+            disabled={saving}
+            onClick={() => setAssignmentOpen(false)}
           />
           <div className="relative w-full max-w-3xl max-h-[min(90vh,800px)] rounded-3xl border border-[var(--border-normal)] bg-[var(--bg-surface)] shadow-2xl flex flex-col overflow-hidden">
             
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex justify-between items-start shrink-0 bg-[var(--bg-surface)]">
               <div>
-                <h3 className="text-lg font-black text-[var(--text-primary)]">Asignar Metas y Equipo</h3>
-                <p className="text-xs text-[var(--text-secondary)] mt-1 font-mono">{editingGrupo.grupo_codigo} — {editingGrupo.campana_nombre}</p>
+                <h3 id="asignar-equipo-rys" className="text-lg font-black text-[var(--text-primary)]">{canAssign ? 'Asignar equipo RyS' : 'Equipo y metas RyS'}</h3>
+                {editingGrupo && <p className="text-xs text-[var(--text-secondary)] mt-1 font-mono">{editingGrupo.grupo_codigo} — {editingGrupo.campana_nombre}</p>}
               </div>
               <button
                 type="button"
-                onClick={() => setEditingGrupo(null)}
+                aria-label="Cerrar asignación"
+                disabled={saving}
+                onClick={() => setAssignmentOpen(false)}
                 className="p-1.5 hover:bg-[var(--bg-muted)] text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded-xl transition-colors"
               >
                 <X size={16} />
@@ -743,8 +833,36 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-6 flex-1 min-h-0">
+              {canAssign && (!editingGrupo || editable) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-xs font-semibold">
+                    Campaña
+                    <select className="form-input" value={assignmentCampaign} disabled={saving || hasTeamChanges}
+                      onChange={event => {
+                        setAssignmentCampaign(event.target.value)
+                        selectAssignmentGroup(null)
+                      }}>
+                      <option value="">Elige una campaña</option>
+                      {assignmentCampaigns.map(campaign => <option key={campaign} value={campaign}>{campaign}</option>)}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs font-semibold">
+                    Grupo
+                    <select className="form-input" value={editingGrupoKey || ''} disabled={!assignmentCampaign || saving || hasTeamChanges}
+                      onChange={event => selectAssignmentGroup(assignmentGroups.find(group => getGroupKey(group) === event.target.value))}>
+                      <option value="">Elige un grupo</option>
+                      {assignmentGroups.map(group => (
+                        <option key={getGroupKey(group)} value={getGroupKey(group)}>
+                          {[group.grupo_codigo, group.periodo, group.semana_label, group.fecha_inicio].filter(Boolean).join(' · ')}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
               
               {/* Header con las sumas actuales vs Capacidad */}
+              {editingGrupo && <>
               <div className="grid grid-cols-2 gap-4 bg-[var(--bg-muted)] p-4 rounded-2xl border border-[var(--border-subtle)]">
                 <div className="flex flex-col items-center justify-center text-center">
                   <p className="text-[10px] font-black uppercase text-[var(--text-secondary)] mb-1">Suma RQ Equipo</p>
@@ -752,14 +870,24 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                   <p className="text-[10px] text-[var(--text-muted)] mt-1">Requerido Capacidad: <span className="font-bold text-[var(--text-primary)]">{editingGrupo.rq_ftes_solicitado || editingGrupo.rq_solicitado}</span></p>
                 </div>
                 <div className="flex flex-col items-center justify-center text-center border-l border-[var(--border-subtle)]">
-                  <p className="text-[10px] font-black uppercase text-[var(--text-secondary)] mb-1">Suma Día 1 Equipo</p>
-                  <p className="text-3xl font-black text-emerald-500">{sumIndividualDia1}</p>
-                  <p className="text-[10px] text-[var(--text-muted)] mt-1">Requerido Capacidad: <span className="font-bold text-[var(--text-primary)]">{editingGrupo.meta_dia_1_grupal}</span></p>
+                  <p className="text-[10px] font-black uppercase text-[var(--text-secondary)] mb-1">Meta Día 1 grupal</p>
+                  <p className="text-3xl font-black text-emerald-500">{metaDia1Grupal ?? '—'}</p>
+                  <p className="text-xs text-[var(--text-secondary)] mt-1">{sumIndividualDia1} asignados</p>
+                  <p aria-live="polite" className={`mt-1 text-xs font-semibold ${saldoDia1 < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-secondary)]'}`}>
+                    {saldoDia1Label}
+                  </p>
+                  {editingGrupo.meta_dia_1_origen === 'historico' && (
+                    <p className="mt-1 text-[10px] text-[var(--text-muted)]">Meta histórica sin registro en Capacidad</p>
+                  )}
                 </div>
               </div>
 
+              <p className="text-sm text-[var(--text-secondary)]">
+                Nómina del grupo · Día 0: <strong>{editingGrupo.conectados_dia_0}</strong> · Día 1: <strong>{editingGrupo.conectados_dia_1_grupal}</strong>
+              </p>
+
               {/* Team Assignment Section */}
-              <div className="space-y-4">
+              {editable && <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-black uppercase tracking-wider text-[var(--text-secondary)] block">Elegir Miembros del Equipo</label>
                   
@@ -779,11 +907,13 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[180px] overflow-y-auto pr-2 custom-scrollbar">
                   {filteredReclutadores.length > 0 ? (
                     filteredReclutadores.map(r => {
-                      const isChecked = selectedRecs.some(sr => sr.reclutador_id === r.id || sr.nombre_completo === r.nombre_completo)
+                      const isChecked = reclutadoresSeleccionados.has(metasRecruiterKey(r))
                       return (
                         <button
                           key={r.id}
                           type="button"
+                          aria-pressed={isChecked}
+                          disabled={saving}
                           onClick={() => handleToggleRecruiter(r)}
                           className={`flex items-center justify-between p-2.5 rounded-xl border text-left text-xs font-medium transition-all ${
                             isChecked
@@ -811,7 +941,7 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                     </div>
                   )}
                 </div>
-              </div>
+              </div>}
 
               {/* Individual Goals Inputs for Selected recruiters */}
               <div className="space-y-4 border-t border-[var(--border-subtle)] pt-6">
@@ -819,30 +949,15 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                 
                 {selectedRecs.length > 0 ? (
                   <div className="space-y-2.5">
-                    {selectedRecs.map((rm, idx) => {
+                    {selectedRecs.map(rm => {
                       const recName = rm.nombre_completo || '';
-                      let rqReal = 0;
-                      let dia1Real = 0;
-                      
-                      if (editingGrupo) {
-                        const recPostulantes = postulantes.filter(p => 
-                          p.grupo_codigo === editingGrupo.grupo_codigo && 
-                          p.campana === editingGrupo.campana_nombre && 
-                          (p.reclutador_id === rm.reclutador_id || p.reclutador === recName)
-                        );
-                        rqReal = recPostulantes.length;
-                        
-                        dia1Real = recPostulantes.filter(p => {
-                          const asisGroup = asistencias.filter(a => a.postulante_documento === p.documento && a.grupo_codigo === editingGrupo.grupo_codigo && a.campana === editingGrupo.campana_nombre);
-                          if (asisGroup.length === 0) return false;
-                          const earliest = asisGroup.map(a => a.fecha_asistencia).sort()[0];
-                          const asis = asisGroup.find(a => a.fecha_asistencia === earliest);
-                          return asis && (asis.sigla_asistencia === 'A' || asis.sigla_asistencia === 'I-OP');
-                        }).length;
-                      }
+                      const key = metasRecruiterKey(rm)
+                      const actual = resultadosPorReclutador.get(key)
+                      const rqReal = actual?.conteo_individual ?? 0
+                      const dia1Real = actual?.conectados_dia_1_individual ?? 0
 
                       return (
-                      <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 bg-[var(--bg-muted)] rounded-xl border border-[var(--border-subtle)] gap-4 transition-colors hover:border-[var(--border-normal)]">
+                      <div key={key} className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 bg-[var(--bg-muted)] rounded-xl border border-[var(--border-subtle)] gap-4 transition-colors hover:border-[var(--border-normal)]">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-lg bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20 flex items-center justify-center font-bold text-xs shrink-0">
                             {recName[0] || '?'}
@@ -850,6 +965,13 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                           <div className="min-w-0">
                             <p className="text-xs font-bold text-[var(--text-primary)] truncate pr-4">{recName}</p>
                             <p className="text-[10px] text-[var(--text-muted)] font-mono">DNI: <span className="font-bold text-[var(--accent)]">{rm.documento || 'No registrado'}</span></p>
+                            <p className="text-[10px] text-[var(--text-secondary)]">Día 0 real: {actual?.conectados_dia_0_individual ?? 0}</p>
+                            <select aria-label={`Tipo de asignación de ${recName}`} className="form-input mt-1 py-1 text-xs"
+                              value={rm.tipo_asignacion} disabled={!editable || saving}
+                              onChange={event => handleMetaChange(key, 'tipo_asignacion', event.target.value)}>
+                              <option value="titular">Titular</option>
+                              <option value="apoyo">Apoyo</option>
+                            </select>
                           </div>
                         </div>
                         
@@ -861,8 +983,9 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                               <input
                                 type="number"
                                 min="0"
+                                disabled={!editable || saving}
                                 value={rm.meta_rq_individual}
-                                onChange={e => handleMetaChange(rm.reclutador_id || recName, 'meta_rq_individual', e.target.value)}
+                                onChange={e => handleMetaChange(key, 'meta_rq_individual', e.target.value)}
                                 className="w-16 form-input py-1 px-2 text-center text-xs font-bold"
                               />
                               <span className={`text-[9px] font-bold ${rqReal >= (parseInt(rm.meta_rq_individual) || 0) && rqReal > 0 ? 'text-emerald-500' : 'text-[var(--text-muted)]'}`}>Real: {rqReal}</span>
@@ -875,33 +998,59 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                               <input
                                 type="number"
                                 min="0"
+                                disabled={!editable || saving}
                                 value={rm.meta_dia_1_individual}
-                                onChange={e => handleMetaChange(rm.reclutador_id || recName, 'meta_dia_1_individual', e.target.value)}
+                                onChange={e => handleMetaChange(key, 'meta_dia_1_individual', e.target.value)}
                                 className="w-16 form-input py-1 px-2 text-center text-xs font-bold focus:border-emerald-500 focus:ring-emerald-500/20"
                               />
                               <span className={`text-[9px] font-bold ${dia1Real >= (parseInt(rm.meta_dia_1_individual) || 0) && dia1Real > 0 ? 'text-emerald-500' : 'text-[var(--text-muted)]'}`}>Real: {dia1Real}</span>
                             </div>
                           </div>
-                          <button
+                          {editable && <button
                             type="button"
+                            disabled={saving}
                             onClick={() => {
-                              setSelectedRecs(prev => prev.filter(r => r.reclutador_id !== rm.reclutador_id && r.nombre_completo !== rm.nombre_completo));
+                              setSaveSuccess(null)
+                              setSelectedRecs(prev => prev.filter(r => metasRecruiterKey(r) !== key));
                             }}
                             className="w-7 h-7 rounded bg-rose-500/10 text-rose-500 flex items-center justify-center hover:bg-rose-500 hover:text-white transition-colors ml-2 shrink-0"
                             title="Quitar reclutador"
                           >
                             <X size={14} />
-                          </button>
+                          </button>}
                         </div>
                       </div>
                     )})}
                   </div>
                 ) : (
                   <div className="py-10 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-muted)] rounded-2xl border border-dashed border-[var(--border-normal)]">
-                    Selecciona reclutadores en la sección superior para asignarles metas individuales.
+                    {editable ? 'Selecciona reclutadores para asignarles metas individuales.' : 'La cohorte no tiene un equipo asignado.'}
                   </div>
                 )}
               </div>
+              {apoyosEnDetalle.length > 0 && (
+                <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+                  <h4 className="text-xs font-bold text-[var(--text-primary)]">Apoyos registrados en Nómina</h4>
+                  <ul className="divide-y divide-[var(--border-subtle)]">
+                    {apoyosEnDetalle.map(rec => (
+                      <li key={metasRecruiterKey(rec)} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
+                        <strong>{rec.nombre_completo}</strong>
+                        <span className="text-[var(--text-secondary)]">{rec.conteo_individual} en nómina · Día 0: {rec.conectados_dia_0_individual} · Día 1: {rec.conectados_dia_1_individual}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {editable && hasTeamChanges && (
+                <section className="space-y-1 rounded-xl bg-[var(--bg-muted)] p-3 text-xs" aria-label="Cambios por guardar">
+                  <h4 className="font-bold">Cambios por guardar</h4>
+                  {added.length > 0 && <p>Se agregan {added.map(rec => rec.nombre_completo).join(', ')}</p>}
+                  {removed.length > 0 && <p>Se retiran {removed.map(rec => rec.nombre_completo).join(', ')}</p>}
+                  {modified.length > 0 && <p>Se actualizan las metas o el tipo de asignación de {modified.map(rec => rec.nombre_completo).join(', ')}</p>}
+                </section>
+              )}
+              </>}
+              {saveError && <p role="alert" className="text-sm font-semibold text-rose-600">{saveError}</p>}
             </div>
 
             {/* Modal Footer */}
@@ -910,26 +1059,21 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                 <div className="text-xs font-extrabold text-emerald-500 flex items-center gap-1.5">
                   <Check size={14} /> {saveSuccess}
                 </div>
-              ) : (
-                <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1.5 max-w-[200px] leading-tight">
-                  <HelpCircle size={14} className="shrink-0" />
-                  Las sumatorias se calculan automáticamente.
-                </div>
-              )}
+              ) : <span />}
               
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditingGrupo(null)}
+                  onClick={() => setAssignmentOpen(false)}
                   disabled={saving}
                   className="btn-secondary"
                 >
-                  Cancelar
+                  {hasTeamChanges ? 'Cancelar' : 'Cerrar'}
                 </button>
-                <button
+                {editable && <button
                   type="button"
                   onClick={handleSave}
-                  disabled={saving}
+                  disabled={saving || loading || !hasTeamChanges}
                   className="btn-primary"
                 >
                   {saving ? (
@@ -941,7 +1085,7 @@ export default function MetasManagement({ postulantes = [], asistencias = [] }) 
                       <Save size={16} /> Guardar Cambios
                     </>
                   )}
-                </button>
+                </button>}
               </div>
             </div>
 

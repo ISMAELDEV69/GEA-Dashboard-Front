@@ -22,6 +22,7 @@ import { asistenciaRecordsFromNominaRow, extractGruposFromRows } from './sheetIm
 import { atribuirBaja } from './flujoOperativo.js'
 import { analyzeDia1CorteRecords, isBajaDia1Motivo, isMotivoExcluidoDesercionFormacion } from './bajaDia1Rules.js'
 import { parseCapacidadRysCsv } from './capacidadRysSchema.js'
+import { attachResultadosNomina } from './metasNomina.js'
 import { esMinfull, MINFULL_FTE } from './condicionesLaborales.js'
 import {
   getFromStorage,
@@ -2876,41 +2877,56 @@ export async function fetchReclutadoresFull() {
 }
 
 export function fetchGruposConMetas(bypassCache = false) {
-  if (bypassCache) {
-    invalidateCache('grupos_con_metas')
-  }
-  return withCache('grupos_con_metas', 60000, async () => {
+  const cacheKey = 'grupos_con_metas'
+  const load = async () => {
     if (DB_MODE === 'supabase') {
-      // 1. Fetch groups, recruiters and dedicated metas_equipos in parallel
-      const [gruposRes, relRes, nominasRes, equipoRes, asisRes, metasEquiposRes] = await Promise.all([
-        supabase
+      const loadPages = async (query) => {
+        const rows = []
+        const pageSize = 1000
+        for (let offset = 0; ; offset += pageSize) {
+          const { data, error } = await query().range(offset, offset + pageSize - 1)
+          if (error) throw error
+          rows.push(...data)
+          if (data.length < pageSize) return rows
+        }
+      }
+
+      const [gruposRes, relRes, nominas, equipoRes, recruitersRes, metasEquiposRows, assignmentVersions] = await Promise.all([
+        loadPages(() => supabase
           .from('capacidad_rys')
           .select('codigo, periodo, periodo_ingreso_op, semana_label, semana_trabajo, estado, meta_dia_0, meta_dia_1, rq_solicitado, rq_ftes_solicitado, area_traslado, campana, segmento, modalidad, sede, rango_horario, fecha_registro, fecha_inicio_ojt, fecha_ingreso_op, formador_documento')
           .order('codigo')
-          .range(0, 4999),
+          .order('campana'))
+          .then(data => ({ data, error: null }), error => ({ data: null, error })),
         supabase
           .from('grupo_reclutadores')
           .select('grupo_codigo, reclutador_id, meta_rq_individual, meta_dia_1_individual, documento, reclutador_nombre, reclutadores(nombre_completo)'),
-        supabase
-          .from('nominas')
-          .select('documento, grupo_codigo, campana, reclutador_id, dia_0, dia_1, sede')
-          .eq('activo', true),
+        loadPages(() => supabase.from('nominas')
+          .select('documento, grupo_codigo, campana, reclutador_id, reclutador, dia_0, dia_1, periodo_reclutado, semana_trabajo')
+          .or('estado.neq.DESASIGNADO,estado.is.null')
+          .not('grupo_codigo', 'is', null)
+          .order('updated_at', { ascending: false, nullsFirst: false })
+          .order('id', { ascending: false })),
         supabase
           .from('equipo_reclutamiento')
           .select('documento, alias, apellido_paterno, apellido_materno, nombres_completos')
           .eq('estado', 'ACTIVO'),
-        supabase
-          .from('consolidado_asistencias')
-          .select('documento, motivo_baja, estado, codigo_grupo, campana')
-          .limit(10000),
-        supabase
-          .from('metas_equipos')
-          .select('*')
-          .order('id')
+        supabase.from('reclutadores').select('id, nombre_completo'),
+        loadPages(() => supabase.from('metas_equipos').select('*').order('id')),
+        loadPages(() => supabase.from('asignaciones_equipos_rys')
+          .select('grupo,campana,periodo,semana,version')
+          .order('grupo').order('campana').order('periodo').order('semana'))
+          .catch(error => {
+            if (['42P01', 'PGRST205'].includes(error.code)) return []
+            throw error
+          }),
       ])
 
-    if (gruposRes.error) console.warn('capacidad_rys error:', gruposRes.error)
-    if (metasEquiposRes.error) console.warn('metas_equipos error:', metasEquiposRes.error)
+    if (gruposRes.error) {
+      if (bypassCache) throw gruposRes.error
+      console.warn('capacidad_rys error:', gruposRes.error)
+    }
+    if (recruitersRes.error) throw recruitersRes.error
 
     const equipoMap = {}
     for (const eq of (equipoRes.data || [])) {
@@ -2922,11 +2938,45 @@ export function fetchGruposConMetas(bypassCache = false) {
     }
 
     // ── Mapeo primario: Capacidad R&S es la fuente oficial del catálogo ──
-    const metasEquiposRows = metasEquiposRes.data || []
     const normK = (v) => String(v || '').trim().toUpperCase()
     const normSemNum = (v) => String(v || '').replace(/\D/g, '')
+    const normName = (name) => normK(name).replace(/\s+/g, ' ')
+    const recruitersByName = new Map()
+    const recruiterNames = new Map()
+    for (const recruiter of (recruitersRes.data || [])) {
+      const name = normName(recruiter.nombre_completo)
+      recruiterNames.set(String(recruiter.id), recruiter.nombre_completo)
+      recruitersByName.set(name, recruitersByName.has(name) ? null : recruiter.id)
+    }
 
-    // Indexar metas_equipos por clave compuesta exacta (código, periodo, semana)
+    const readAssignedRecruiter = (row) => {
+      const name = normName(row.responsable)
+      const eq = equipoMap[row.documento_responsable] || equipoMap[name] || {}
+      return {
+        reclutador_id: row.equipo_reclutador_id ?? recruitersByName.get(eq.full || name) ?? null,
+        nombre_completo: row.responsable || 'Sin Asignar',
+        documento: row.documento_responsable || eq.documento || null,
+        alias: eq.alias || row.responsable?.split(' ')[0] || null,
+        meta_rq_individual: Number(row.rq_individual || 0),
+        meta_dia_1_individual: Number(row.meta_dia_1_individual || 0),
+        tipo_asignacion: row.tipo_asignacion || 'titular',
+      }
+    }
+
+    const campanasPorCodigo = new Map()
+    for (const group of (gruposRes.data || [])) {
+      const code = normK(group.codigo)
+      if (!campanasPorCodigo.has(code)) campanasPorCodigo.set(code, new Set())
+      campanasPorCodigo.get(code).add(normK(group.campana))
+    }
+    const getScope = (code, campaign) => {
+      const campaigns = campanasPorCodigo.get(code)
+      return `${code}|${normK(campaign) || (campaigns?.size === 1 ? [...campaigns][0] : '')}`
+    }
+    const getExactKey = (row) => `${getScope(normK(row.grupo), row.campana)}|${normK(row.periodo)}|${normSemNum(row.semana)}`
+    const versiones = new Map(assignmentVersions.map(row => [getExactKey(row), row.version]))
+
+    // Indexar las cuotas por cohorte, incluida la campaña.
     const meExactMap = new Map()
     const meCodeSemMap = new Map()
     const meCodePerMap = new Map()
@@ -2934,21 +2984,22 @@ export function fetchGruposConMetas(bypassCache = false) {
     for (const me of metasEquiposRows) {
       const cod = normK(me.grupo)
       if (!cod) continue
+      const scope = getScope(cod, me.campana)
       const per = normK(me.periodo)
       const sem = normSemNum(me.semana)
 
-      const exactKey = `${cod}|${per}|${sem}`
+      const exactKey = getExactKey(me)
       if (!meExactMap.has(exactKey)) meExactMap.set(exactKey, [])
       meExactMap.get(exactKey).push(me)
 
       if (sem) {
-        const csKey = `${cod}|${sem}`
+        const csKey = `${scope}|${sem}`
         if (!meCodeSemMap.has(csKey)) meCodeSemMap.set(csKey, [])
         meCodeSemMap.get(csKey).push(me)
       }
 
       if (per) {
-        const cpKey = `${cod}|${per}`
+        const cpKey = `${scope}|${per}`
         if (!meCodePerMap.has(cpKey)) meCodePerMap.set(cpKey, [])
         meCodePerMap.get(cpKey).push(me)
       }
@@ -2970,18 +3021,6 @@ export function fetchGruposConMetas(bypassCache = false) {
       })
     }
 
-    const nominas = nominasRes.data || []
-    const asisData = asisRes.data || []
-    
-    const bajaDia1Set = new Set()
-    for (const a of asisData) {
-      const m = String(a.motivo_baja || '').toUpperCase()
-      const e = String(a.estado || '').toUpperCase()
-      if (m.includes('BAJA DIA 1') || e.includes('BAJA DIA 1')) {
-        bajaDia1Set.add(`${a.codigo_grupo}|${a.campana}|${a.documento}`)
-      }
-    }
-
     const resultList = []
     const processedMeExactKeys = new Set()
 
@@ -2992,80 +3031,30 @@ export function fetchGruposConMetas(bypassCache = false) {
       const cod = normK(gCodigo)
       const per = normK(g.periodo)
       const sem = normSemNum(g.semana_label || g.semana_trabajo)
+      const scope = getScope(cod, g.campana)
 
-      const exactKey = `${cod}|${per}|${sem}`
-      const csKey = `${cod}|${sem}`
-      const cpKey = `${cod}|${per}`
+      const exactKey = `${scope}|${per}|${sem}`
+      const csKey = `${scope}|${sem}`
+      const cpKey = `${scope}|${per}`
 
-      let matchingMeRows = null
-      let matchedExactKey = null
-      if (meExactMap.has(exactKey)) {
-        matchingMeRows = meExactMap.get(exactKey)
-        matchedExactKey = exactKey
-        processedMeExactKeys.add(exactKey)
-      } else if (sem && meCodeSemMap.has(csKey)) {
-        matchingMeRows = meCodeSemMap.get(csKey)
-        const firstMe = matchingMeRows[0]
-        matchedExactKey = `${normK(firstMe.grupo)}|${normK(firstMe.periodo)}|${normSemNum(firstMe.semana)}`
-        processedMeExactKeys.add(matchedExactKey)
-      } else if (per && meCodePerMap.has(cpKey)) {
-        matchingMeRows = meCodePerMap.get(cpKey)
-        const firstMe = matchingMeRows[0]
-        matchedExactKey = `${normK(firstMe.grupo)}|${normK(firstMe.periodo)}|${normSemNum(firstMe.semana)}`
-        processedMeExactKeys.add(matchedExactKey)
-      }
+      const version = versiones.get(exactKey)
+      const matchingMeRows = version
+        ? (meExactMap.get(exactKey) || []).filter(row => normK(row.campana) === normK(g.campana))
+        : meExactMap.get(exactKey) || (sem && meCodeSemMap.get(csKey)) || (per && meCodePerMap.get(cpKey))
+      for (const row of matchingMeRows || []) processedMeExactKeys.add(getExactKey(row))
 
-      let reclutadoresConStats = []
       let metaDia0 = g.meta_dia_0 || 0
-      let metaDia1 = g.meta_dia_1 || 0
-      let listaActual = 0
+      const metaDia1 = g.meta_dia_1 == null ? null : Number(g.meta_dia_1)
       const rawAreaG = String(g.area_traslado || '').trim().toUpperCase()
       const isEligibleAreaG = (!rawAreaG || rawAreaG === 'RECLUTAMIENTO' || rawAreaG.includes('RECLUTA')) && !rawAreaG.includes('RECUPER')
       let rqSolicitado = isEligibleAreaG ? (g.rq_solicitado || 0) : 0
       let rqFtes = isEligibleAreaG ? (g.rq_ftes_solicitado || 0) : 0
-      let conectadosDia0 = 0
-      let conectadosDia1 = 0
-      let fromMetasEquipos = false
+      const fromMetasEquipos = Boolean(matchingMeRows?.length)
 
-      if (matchingMeRows && matchingMeRows.length > 0) {
-        fromMetasEquipos = true
+      if (fromMetasEquipos) {
         const firstMe = matchingMeRows[0]
         metaDia0 = Number(firstMe.meta_dia_0 || g.meta_dia_0 || 0)
-        metaDia1 = Number(firstMe.meta_dia_1_grupal || g.meta_dia_1 || 0)
         rqSolicitado = Number(firstMe.rq || rqSolicitado || 0)
-        listaActual = Number(firstMe.lista_actual || 0)
-        conectadosDia0 = Number(firstMe.conectados_dia_0 || 0)
-        conectadosDia1 = Number(firstMe.total_dia_1 || 0)
-
-        reclutadoresConStats = matchingMeRows.map(r => {
-          const nomUpper = (r.responsable || '').trim().toUpperCase()
-          const eqData = equipoMap[nomUpper] || (r.documento_responsable ? equipoMap[r.documento_responsable] : null) || {}
-          return {
-            reclutador_id: r.documento_responsable || r.responsable,
-            nombre_completo: r.responsable || 'Sin Asignar',
-            documento: r.documento_responsable || eqData.documento || null,
-            alias: eqData.alias || r.responsable?.split(' ')[0] || null,
-            meta_rq_individual: Number(r.rq_individual || 0),
-            conteo_individual: Number(r.conteo_individual || 0),
-            meta_dia_1_individual: Number(r.meta_dia_1_individual || 0),
-            conectados_dia_1_individual: Number(r.conectados_dia_1 || 0)
-          }
-        })
-      } else {
-        const reclutadoresAsignados = relMap[gCodigo] || []
-        const nominasGrupo = nominas.filter(n => n.grupo_codigo === gCodigo && (!g.campana || n.campana === g.campana))
-        listaActual = nominasGrupo.length
-        conectadosDia0 = nominasGrupo.filter(n => n.dia_0 === 'ASISTIO').length
-        conectadosDia1 = nominasGrupo.filter(n => n.dia_1 === 'ASISTIO' && !bajaDia1Set.has(`${gCodigo}|${g.campana}|${n.documento}`)).length
-
-        reclutadoresConStats = reclutadoresAsignados.map(r => {
-          const nominasReclutador = nominasGrupo.filter(n => n.reclutador_id === r.reclutador_id)
-          return {
-            ...r,
-            conteo_individual: nominasReclutador.length,
-            conectados_dia_1_individual: nominasReclutador.filter(n => n.dia_1 === 'ASISTIO' && !bajaDia1Set.has(`${gCodigo}|${g.campana}|${n.documento}`)).length
-          }
-        })
       }
 
       let sede = (g.sede && g.sede.trim() && g.sede.trim() !== '-') ? g.sede.trim() : '-'
@@ -3102,40 +3091,27 @@ export function fetchGruposConMetas(bypassCache = false) {
         meta_dia_0: metaDia0,
         meta_dia_1: metaDia1,
         meta_dia_0_grupal: metaDia0,
+        meta_dia_0_capacidad: g.meta_dia_0,
         meta_dia_1_grupal: metaDia1,
+        meta_dia_1_origen: 'capacidad',
         rq_solicitado: rqSolicitado,
+        rq_solicitado_capacidad: g.rq_solicitado,
         rq_ftes_solicitado: rqFtes || rqSolicitado,
-        reclutadores_metas: reclutadoresConStats,
+        reclutadores_metas: fromMetasEquipos || version ? matchingMeRows.map(readAssignedRecruiter)
+          : (campanasPorCodigo.get(cod)?.size === 1 ? relMap[gCodigo] || [] : []),
+        equipo_version: version || null,
         sede,
-        lista_actual: listaActual,
-        conectados_dia_0: conectadosDia0,
-        conectados_dia_1_grupal: conectadosDia1,
         from_metas_equipos: fromMetasEquipos
       })
     }
 
     // 2. Para registros adicionales en metas_equipos que no estuvieran en capacidad_rys
     for (const [exactKey, rows] of meExactMap.entries()) {
-      if (processedMeExactKeys.has(exactKey)) continue
+      if (processedMeExactKeys.has(exactKey) || versiones.has(exactKey)) continue
       if (!rows || rows.length === 0) continue
       const first = rows[0]
       const gCodigo = (first.grupo || '').trim()
       if (!gCodigo) continue
-
-      const reclutadoresConStats = rows.map(r => {
-        const nomUpper = (r.responsable || '').trim().toUpperCase()
-        const eqData = equipoMap[nomUpper] || (r.documento_responsable ? equipoMap[r.documento_responsable] : null) || {}
-        return {
-          reclutador_id: r.documento_responsable || r.responsable,
-          nombre_completo: r.responsable || 'Sin Asignar',
-          documento: r.documento_responsable || eqData.documento || null,
-          alias: eqData.alias || r.responsable?.split(' ')[0] || null,
-          meta_rq_individual: Number(r.rq_individual || 0),
-          conteo_individual: Number(r.conteo_individual || 0),
-          meta_dia_1_individual: Number(r.meta_dia_1_individual || 0),
-          conectados_dia_1_individual: Number(r.conectados_dia_1 || 0)
-        }
-      })
 
       const seg = first.segmento || inferSegmento(first.campana)
 
@@ -3164,136 +3140,63 @@ export function fetchGruposConMetas(bypassCache = false) {
         meta_dia_1: Number(first.meta_dia_1_grupal || 0),
         meta_dia_0_grupal: Number(first.meta_dia_0 || 0),
         meta_dia_1_grupal: Number(first.meta_dia_1_grupal || 0),
+        meta_dia_1_origen: 'historico',
         rq_solicitado: Number(first.rq || 0),
         rq_ftes_solicitado: Number(first.rq || 0),
-        reclutadores_metas: reclutadoresConStats,
+        reclutadores_metas: rows.map(readAssignedRecruiter),
         sede: first.sede || '-',
-        lista_actual: Number(first.lista_actual || 0),
-        conectados_dia_0: Number(first.conectados_dia_0 || 0),
-        conectados_dia_1_grupal: Number(first.total_dia_1 || 0),
         from_metas_equipos: true
       })
     }
 
-    return resultList
+    return attachResultadosNomina(resultList, nominas, recruiterNames)
   }
 
   return []
+  }
+  if (!bypassCache) return withCache(cacheKey, 60000, load)
+
+  return load().then(data => {
+    if (DB_MODE === 'supabase') rememberCache(cacheKey, data)
+    return data
   })
 }
 
 export async function saveGrupoMetas(grupoCodigo, reclutadoresMetas, grupoContext = {}) {
-  if (DB_MODE === 'supabase') {
-    if (!grupoCodigo) return false
-    const grupo_codigo = String(grupoCodigo).trim().toUpperCase()
-    
-    // 1. Primario: Guardar en la tabla dedicada 'metas_equipos' (fuente oficial para Scorecards, Cartera y Cuotas)
-    try {
-      const { error: delMeErr } = await supabase
-        .from('metas_equipos')
-        .delete()
-        .eq('grupo', grupo_codigo)
-      if (delMeErr) {
-        console.warn('Aviso limpiando metas_equipos previas:', delMeErr)
-      }
+  if (DB_MODE !== 'supabase') throw new Error('El guardado de equipos requiere Supabase.')
 
-      if (reclutadoresMetas && reclutadoresMetas.length > 0) {
-        const metasEquiposRows = reclutadoresMetas.map(rm => ({
-          semana: grupoContext.semana || null,
-          periodo: grupoContext.periodo || null,
-          grupo: grupo_codigo,
-          campana: grupoContext.campana || null,
-          sede: grupoContext.sede || null,
-          modalidad: grupoContext.modalidad || null,
-          horario: grupoContext.horario || null,
-          fecha: grupoContext.fecha || null,
-          fecha_ingreso_op: grupoContext.fecha_ingreso_op || null,
-          rq: Number(grupoContext.rq) || 0,
-          responsable: rm.nombre_completo || null,
-          documento_responsable: rm.documento || null,
-          rq_individual: Number(rm.meta_rq_individual) || 0,
-          conteo_individual: Number(rm.conteo_individual) || 0,
-          lista_actual: Number(grupoContext.lista_actual) || 0,
-          meta_dia_0: Number(grupoContext.meta_dia_0) || 0,
-          conectados_dia_0: Number(grupoContext.conectados_dia_0) || 0,
-          meta_dia_1_individual: Number(rm.meta_dia_1_individual) || 0,
-          conectados_dia_1: Number(rm.conectados_dia_1_individual) || 0,
-          meta_dia_1_grupal: Number(grupoContext.meta_dia_1) || 0,
-          total_dia_1: Number(grupoContext.conectados_dia_1_grupal) || 0,
-          updated_at: new Date().toISOString()
-        }))
-        const { error: insMeErr } = await supabase
-          .from('metas_equipos')
-          .insert(metasEquiposRows)
-        if (insMeErr) {
-          console.error('Error insertando en metas_equipos:', insMeErr)
-          throw new Error(insMeErr.message || 'Error al guardar metas en base de datos')
-        }
-      }
-    } catch (meError) {
-      console.error('Fallo crítico guardando en metas_equipos:', meError)
-      throw meError
-    }
+  const { data: version, error } = await supabase.rpc('guardar_equipo_rys', {
+    p_grupo: grupoCodigo,
+    p_campana: grupoContext.campana,
+    p_periodo: grupoContext.periodo || '',
+    p_semana: grupoContext.semana || '',
+    p_version: grupoContext.version || null,
+    p_equipo: reclutadoresMetas.map(recruiter => ({
+      reclutador_id: recruiter.reclutador_id,
+      documento: recruiter.documento || null,
+      tipo: recruiter.tipo_asignacion || 'titular',
+      rq: Number(recruiter.meta_rq_individual ?? 0),
+      dia1: Number(recruiter.meta_dia_1_individual ?? 0),
+      lista: Number(recruiter.conteo_individual ?? 0),
+      dia1_real: Number(recruiter.conectados_dia_1_individual ?? 0),
+    })),
+    p_resultados: {
+      lista: grupoContext.lista_actual,
+      dia0: grupoContext.conectados_dia_0,
+      dia1: grupoContext.conectados_dia_1_grupal,
+    },
+  })
+  if (error?.code === 'PGRST202') throw new Error('Aplica la migración de Asignar equipos RyS para habilitar el guardado.')
+  if (error) throw error
 
-    // 2. Sincronizar metas grupales a 'capacidad_rys' para que Capacidad y Resumen tengan las metas actualizadas
-    try {
-      const capUpdates = {}
-      if (grupoContext.meta_dia_0 !== undefined && grupoContext.meta_dia_0 !== null) {
-        capUpdates.meta_dia_0 = Number(grupoContext.meta_dia_0) || 0
-      }
-      if (grupoContext.meta_dia_1 !== undefined && grupoContext.meta_dia_1 !== null) {
-        capUpdates.meta_dia_1 = Number(grupoContext.meta_dia_1) || 0
-      }
-      if (grupoContext.rq !== undefined && grupoContext.rq !== null) {
-        capUpdates.rq_solicitado = Number(grupoContext.rq) || 0
-      }
-
-      if (Object.keys(capUpdates).length > 0) {
-        let qCap = supabase.from('capacidad_rys').update(capUpdates).eq('codigo', grupo_codigo)
-        if (grupoContext.campana && grupoContext.campana !== 'Sin Campaña') {
-          qCap = qCap.eq('campana', grupoContext.campana)
-        }
-        await qCap
-      }
-    } catch (capErr) {
-      console.warn('Aviso sincronizando capacidad_rys:', capErr)
-    }
-
-    // 3. Sincronización secundaria a 'grupo_reclutadores' (protegido en try/catch para no bloquear por políticas RLS)
-    try {
-      await supabase.from('grupo_reclutadores').delete().eq('grupo_codigo', grupo_codigo)
-      if (reclutadoresMetas && reclutadoresMetas.length > 0) {
-        const rows = reclutadoresMetas.map(rm => ({
-          grupo_codigo: grupo_codigo,
-          reclutador_id: rm.reclutador_id,
-          documento: rm.documento || null,
-          reclutador_nombre: rm.nombre_completo || null,
-          periodo: grupoContext.periodo || null,
-          semana: grupoContext.semana || null,
-          segmento: grupoContext.segmento || null,
-          campana: grupoContext.campana || null,
-          meta_rq_individual: Number(rm.meta_rq_individual) || 0,
-          meta_dia_1_individual: Number(rm.meta_dia_1_individual) || 0,
-          updated_at: new Date().toISOString()
-        }))
-        const { error: grErr } = await supabase.from('grupo_reclutadores').insert(rows)
-        if (grErr) console.warn('Aviso sincronizando grupo_reclutadores (RLS):', grErr.message)
-      }
-    } catch (grCatchErr) {
-      console.warn('Aviso en sync grupo_reclutadores:', grCatchErr.message)
-    }
-
-    // 4. Invalidar cachés y disparar eventos globales para que Cartera, Resumen, Capacidad y Dashboard se actualicen en vivo
-    invalidateCache('grupos_con_metas')
-    invalidateCache('grupos_capacidad')
-    invalidateCache('grupos_dia1')
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('gea-global-refresh'))
-      window.dispatchEvent(new CustomEvent('gea-data-mutation'))
-    }
-    return true
+  invalidateCache('grupos_con_metas')
+  invalidateCache('kpi_reclutadores')
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('gea-data-mutation', {
+      detail: { grupo_codigo: grupoCodigo, campana: grupoContext.campana, source: 'asignacion_equipo_rys' },
+    }))
   }
-  return true
+  return version
 }
 
 /**
