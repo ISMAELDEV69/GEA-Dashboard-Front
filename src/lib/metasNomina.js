@@ -6,6 +6,11 @@ const cohortKey = (group, campaign) => JSON.stringify([normalize(group), normali
 const attended = mark => ['ASISTIO', 'A', 'PRESENTE'].includes(normalize(mark))
 const emptyCounts = { conteo_individual: 0, conectados_dia_0_individual: 0, conectados_dia_1_individual: 0 }
 
+export function esAreaEquipoRyS(value) {
+  const area = normalize(value)
+  return area === 'RECUPERADO' || (area.includes('RECLUTA') && !area.includes('RECUPER'))
+}
+
 export function metasRecruiterKey(recruiter) {
   const id = normalize(recruiter.reclutador_id ?? recruiter.id)
   const document = normalizeDocument(recruiter.documento)

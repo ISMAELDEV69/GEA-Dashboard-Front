@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { fetchGruposConMetas, fetchReclutadoresFull, saveGrupoMetas, updateGrupoCapacidadField } from '../lib/dataService'
 import { resolvePeriodoIngreso, normalize2026Period } from '../lib/dashboardAnalytics'
-import { metasRecruiterKey, tipoParticipacionRyS } from '../lib/metasNomina'
+import { esAreaEquipoRyS, metasRecruiterKey, tipoParticipacionRyS } from '../lib/metasNomina'
 import MetasCumplimientoDia1, { ParticipacionRyS } from './MetasCumplimientoDia1'
 import PageLayout from './ui/PageLayout'
 import PageHeader from './ui/PageHeader'
@@ -181,11 +181,7 @@ export default function MetasManagement({ currentRole }) {
         reloadTeam ? fetchReclutadoresFull() : null
       ])
       if (request !== loadRequest.current) return
-      // Filtrar estrictamente: solo grupos traídos por RECLUTAMIENTO (se excluye RECUPERADO, TRASLADO, etc.)
-      const recluGrupos = (gData || []).filter(g => {
-        const area = String(g.area_traslado || '').trim().toUpperCase()
-        return (area === 'RECLUTAMIENTO' || area.includes('RECLUTA')) && !area.includes('RECUPER')
-      })
+      const recluGrupos = (gData || []).filter(g => esAreaEquipoRyS(g.area_traslado))
       setGrupos(recluGrupos)
       if (rData) {
         setReclutadores(rData.filter(r => r.activo))
@@ -469,12 +465,12 @@ export default function MetasManagement({ currentRole }) {
       {/* Title block */}
       <PageHeader
         title="Metas y Equipos de Campaña"
-        subtitle="Asigna objetivos de reclutamiento (RQ) y Día 1 a nivel individual para cada Grupo de Capacitación traído por Reclutamiento."
+        subtitle="Asigna objetivos individuales de RQ y Día 1 a los grupos de Reclutamiento y Recuperado."
         icon={Target}
         actions={
           <div className="flex items-center gap-2">
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-              Área: Reclutamiento
+              Reclutamiento y Recuperado
             </span>
             {canAssign && (
               <button type="button" onClick={openAssignment} className="btn-primary inline-flex items-center gap-2">
@@ -853,7 +849,7 @@ export default function MetasManagement({ currentRole }) {
                       <option value="">Elige un grupo</option>
                       {assignmentGroups.map(group => (
                         <option key={getGroupKey(group)} value={getGroupKey(group)}>
-                          {[group.grupo_codigo, group.periodo, group.semana_label, group.fecha_inicio].filter(Boolean).join(' · ')}
+                          {[group.grupo_codigo, group.periodo, group.semana_label, group.area_traslado, group.fecha_inicio].filter(Boolean).join(' · ')}
                         </option>
                       ))}
                     </select>

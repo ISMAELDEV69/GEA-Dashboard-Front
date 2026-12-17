@@ -22,7 +22,7 @@ import { asistenciaRecordsFromNominaRow, extractGruposFromRows } from './sheetIm
 import { atribuirBaja } from './flujoOperativo.js'
 import { analyzeDia1CorteRecords, isBajaDia1Motivo, isMotivoExcluidoDesercionFormacion } from './bajaDia1Rules.js'
 import { parseCapacidadRysCsv } from './capacidadRysSchema.js'
-import { attachResultadosNomina } from './metasNomina.js'
+import { attachResultadosNomina, esAreaEquipoRyS } from './metasNomina.js'
 import { esMinfull, MINFULL_FTE } from './condicionesLaborales.js'
 import {
   getFromStorage,
@@ -3046,7 +3046,7 @@ export function fetchGruposConMetas(bypassCache = false) {
       let metaDia0 = g.meta_dia_0 || 0
       const metaDia1 = g.meta_dia_1 == null ? null : Number(g.meta_dia_1)
       const rawAreaG = String(g.area_traslado || '').trim().toUpperCase()
-      const isEligibleAreaG = (!rawAreaG || rawAreaG === 'RECLUTAMIENTO' || rawAreaG.includes('RECLUTA')) && !rawAreaG.includes('RECUPER')
+      const isEligibleAreaG = !rawAreaG || esAreaEquipoRyS(rawAreaG)
       let rqSolicitado = isEligibleAreaG ? (g.rq_solicitado || 0) : 0
       let rqFtes = isEligibleAreaG ? (g.rq_ftes_solicitado || 0) : 0
       const fromMetasEquipos = Boolean(matchingMeRows?.length)
