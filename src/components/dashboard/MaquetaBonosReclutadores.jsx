@@ -9,6 +9,7 @@ import {
 import {
   MATRIZ_CARGOS,
   calcularMaquetaBonosReclutadores,
+  filtrarBasePorIngresoOp,
   fmtMoney,
   fmtPct,
   round2,
@@ -28,12 +29,35 @@ import {
 } from '../../lib/dataService'
 import Card, { CardHeader, CardTitle, CardContent } from '../ui/Card'
 
-export default function MaquetaBonosReclutadores({
+export default function MaquetaBonosReclutadores(props) {
+  const [searchTerm, setSearchTerm] = useState('')
+  const [activeTab, setActiveTab] = useState('bonos_oficial')
+  const [useTope, setUseTope] = useState(false)
+  const [modeloMaqueta, setModeloMaqueta] = useState('sheets_oficial')
+  return <MaquetaBonosPorPeriodo
+    key={props.periodoSeleccionado}
+    {...props}
+    searchTerm={searchTerm}
+    setSearchTerm={setSearchTerm}
+    activeTab={activeTab}
+    setActiveTab={setActiveTab}
+    useTope={useTope}
+    setUseTope={setUseTope}
+    modeloMaqueta={modeloMaqueta}
+    setModeloMaqueta={setModeloMaqueta}
+  />
+}
+
+function MaquetaBonosPorPeriodo({
   kpiRows = [],
   userProfile = null,
   periodoSeleccionado = '',
   onSelectPeriodo = null,
-  periodosDisponibles = []
+  periodosDisponibles = [],
+  searchTerm, setSearchTerm,
+  activeTab, setActiveTab,
+  useTope, setUseTope,
+  modeloMaqueta, setModeloMaqueta
 }) {
   const userRole = String(userProfile?.rol || userProfile?.role || '').toLowerCase()
   const isLockedRecruiter = userRole === 'reclutador'
@@ -41,8 +65,6 @@ export default function MaquetaBonosReclutadores({
   // ── 1. ESTADOS LOCALES ─────────────────────────────────────────────────────
   const [equipoList, setEquipoList] = useState([])
   const [loadingEquipo, setLoadingEquipo] = useState(true)
-  const [activeTab, setActiveTab] = useState('bonos_oficial') // 'bonos_oficial' | 'base_operativa' | 'simulador' | 'trazabilidad_auditoria' | 'maqueta_reglas'
-  const [searchTerm, setSearchTerm] = useState('')
   const [searchBaseTerm, setSearchBaseTerm] = useState('')
   const [filterBaseCampana, setFilterBaseCampana] = useState('TODAS')
   const [filterBaseModalidad, setFilterBaseModalidad] = useState('TODAS')
@@ -59,8 +81,6 @@ export default function MaquetaBonosReclutadores({
   const [filterPostulantesTrace, setFilterPostulantesTrace] = useState('TODOS') // 'TODOS' | 'MIOS' | 'DIA1' | 'IOP' | 'BAJA'
   const [expandedRecruiterKey, setExpandedRecruiterKey] = useState(null)
   const [isDispersionModalOpen, setIsDispersionModalOpen] = useState(false)
-  const [useTope, setUseTope] = useState(false)
-  const [modeloMaqueta, setModeloMaqueta] = useState('sheets_oficial') // 'sheets_oficial' | 'diferenciado'
   const [tablaModo, setTablaModo] = useState('ejecutiva') // 'ejecutiva' (8 cols limpia) | 'auditoria' (18 cols detallada)
 
   // Sobrescrituras manuales de auditoría persistidas por periodo: { [key]: { calidad: 100, procesosAdm: 100, motivo: '', fecha: '' } }
@@ -84,12 +104,12 @@ export default function MaquetaBonosReclutadores({
   const [syncBaseSuccess, setSyncBaseSuccess] = useState(false)
 
   const applyMaquetaBaseResult = useCallback((res) => {
-    const rows = Array.isArray(res) ? res : (res?.rows || [])
+    const rows = filtrarBasePorIngresoOp(Array.isArray(res) ? res : (res?.rows || []), periodoSeleccionado)
     const source = Array.isArray(res) ? (rows.length ? 'live' : 'none') : (res?.source || 'none')
     setBaseFromDb(rows)
     setBaseSource(source)
     return { rows, source }
-  }, [])
+  }, [periodoSeleccionado])
 
   // Cargar ajustes de auditoría persistidos en localStorage por periodo
   useEffect(() => {
@@ -173,16 +193,10 @@ export default function MaquetaBonosReclutadores({
   }, [])
 
   // Filtrar kpiRows en vivo únicamente para el periodo seleccionado
-  const kpiRowsPeriodo = useMemo(() => {
-    const pNorm = String(periodoSeleccionado || '').replace(/\D/g, '').slice(0, 6)
-    if (!pNorm) return kpiRows || []
-    const filtered = (kpiRows || []).filter((r) => {
-      const pEf = String(r.periodo_efectivo || '').replace(/\D/g, '').slice(0, 6)
-      const pRec = String(r.periodo_reclutado || '').replace(/\D/g, '').slice(0, 6)
-      return pEf === pNorm || (!pEf && pRec === pNorm)
-    })
-    return filtered.length > 0 ? filtered : (kpiRows || [])
-  }, [kpiRows, periodoSeleccionado])
+  const kpiRowsPeriodo = useMemo(
+    () => filtrarBasePorIngresoOp(kpiRows, periodoSeleccionado),
+    [kpiRows, periodoSeleccionado]
+  )
 
   // Adaptador de filas operativas: cruza maqueta_reclutadores_base con kpiRowsPeriodo para no perder topes, calidad ni alertas de desfase en vivo
   const { effectiveKpiRows, syncDiagnostics } = useMemo(() => {
@@ -295,7 +309,7 @@ export default function MaquetaBonosReclutadores({
 
   // ── 3. EJECUCIÓN DEL MOTOR DE CÁLCULO DE MAQUETA ────────────────────────────
   const { filas, resumen, mediaEquipo } = useMemo(() => {
-    return calcularMaquetaBonosReclutadores(effectiveKpiRows, equipoList, manualAuditOverrides, {
+    return calcularMaquetaBonosReclutadores(effectiveKpiRows, effectiveKpiRows.length ? equipoList : [], manualAuditOverrides, {
       useTope,
       modelo: modeloMaqueta,
       periodo: periodoSeleccionado
@@ -417,6 +431,7 @@ export default function MaquetaBonosReclutadores({
 
   // ── 5. MODELADO DE LA TABLA "BASE OPERATIVA" (16 ENCABEZADOS) ──────────────
   const baseOperativaRows = useMemo(() => {
+    if (baseSource === 'loading') return []
     const usaFuenteOficial = baseSource === 'live' || baseSource === 'snapshot'
     if (usaFuenteOficial || (baseFromDb && baseFromDb.length > 0)) {
       return baseFromDb.map((b, idx) => {
@@ -455,7 +470,7 @@ export default function MaquetaBonosReclutadores({
       })
     }
 
-    return (kpiRows || []).map((r, idx) => {
+    return kpiRowsPeriodo.map((r, idx) => {
       const resp = String(r.responsable || '').trim()
       const respNorm = resp.toUpperCase()
       const matchedRec = (equipoList || []).find((eq) => {
@@ -474,7 +489,7 @@ export default function MaquetaBonosReclutadores({
 
       return {
         id: r.id || `${r.grupo_g || 'GRP'}-${idx}`,
-        periodoEfectivo: r.periodo_efectivo || r.periodo_reclutado || '-',
+        periodoEfectivo: r.periodo_efectivo || periodoSeleccionado || '-',
         codigoGpe: r.grupo_g || r.codigo_gpe || r.grupo || '-',
         fechaInicioCapa: r.fecha_inicio || r.fecha_inicio_capacitacion || '-',
         fechaFinCapa: r.fecha_ingreso_op || r.fecha_fin_capa || '-',
@@ -492,7 +507,7 @@ export default function MaquetaBonosReclutadores({
         rqOp: rqOp,
       }
     })
-  }, [baseFromDb, baseSource, kpiRows, equipoList])
+  }, [baseFromDb, baseSource, kpiRowsPeriodo, periodoSeleccionado, equipoList])
 
   const campanasBaseDisponibles = useMemo(() => {
     const set = new Set(baseOperativaRows.map((r) => r.campana).filter((c) => c && c !== '-'))
@@ -566,6 +581,7 @@ export default function MaquetaBonosReclutadores({
   }, [filasFiltradas, periodoSeleccionado])
 
   const handleGuardarEnBd = useCallback(async () => {
+    if (loadingBaseDb || loadingEquipo || !filasFiltradas.length) return
     try {
       setSavingLiq(true)
       const res = await guardarLiquidacionPeriodo(periodoSeleccionado || 'actual', filasFiltradas, userProfile)
@@ -580,7 +596,7 @@ export default function MaquetaBonosReclutadores({
     } finally {
       setSavingLiq(false)
     }
-  }, [periodoSeleccionado, filasFiltradas, userProfile])
+  }, [periodoSeleccionado, filasFiltradas, userProfile, loadingBaseDb, loadingEquipo])
 
   const handleCargarPostulantesGrupo = useCallback(async (grupo, persona) => {
     if (!grupo?.codigoGpe) return
@@ -1187,7 +1203,7 @@ export default function MaquetaBonosReclutadores({
               <button
                 type="button"
                 onClick={handleGuardarEnBd}
-                disabled={savingLiq}
+                disabled={savingLiq || loadingBaseDb || loadingEquipo || !filasFiltradas.length}
                 className={`flex items-center gap-1.5 px-3 py-1 text-xs rounded-lg font-bold transition-all cursor-pointer shadow-xs border ${
                   liqSavedSuccess
                     ? 'bg-emerald-600 border-emerald-500 text-white'

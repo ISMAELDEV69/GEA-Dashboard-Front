@@ -642,7 +642,15 @@ function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
 
   const hasLoadedRef = useRef(false)
   const autoRefreshedRef = useRef(false)
+  const requestedPeriodRef = useRef(false)
+  const loadSequenceRef = useRef(0)
+  const selectPeriodo = (values) => {
+    requestedPeriodRef.current = true
+    setPeriodo(values)
+  }
+  const periodoMaqueta = Array.isArray(periodo) ? (periodo[0] || currentOperativePeriodo()) : (periodo || currentOperativePeriodo())
   const loadRows = useCallback(async () => {
+    const request = ++loadSequenceRef.current
     setError(null)
     if (!hasLoadedRef.current) setLoading(true)
     else setRefreshing(true)
@@ -654,6 +662,7 @@ function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
           return []
         }),
       ])
+      if (request !== loadSequenceRef.current) return
       let nextRows = data || []
 
       // Auto-recuperación: si no hay filas o todas son 'SIN NOMINA' / junk, disparar refresh_kpi_reclutadores una vez
@@ -671,6 +680,7 @@ function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
         }
       }
 
+      if (request !== loadSequenceRef.current) return
       setRows(nextRows)
       setNominas(nominaRows || [])
       const stamp = nextRows.reduce((acc, row) => {
@@ -680,15 +690,17 @@ function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
       setUpdatedAt(stamp)
       hasLoadedRef.current = true
       const isDefaultSingle = Array.isArray(periodo) ? (periodo.length === 1 && periodo[0] === currentOperativePeriodo()) : (periodo === currentOperativePeriodo())
-      if (isDefaultSingle && nextRows.length === 0) {
+      if (!requestedPeriodRef.current && isDefaultSingle && nextRows.length === 0) {
         const prevPeriod = recentOperativePeriodos(2)[1]
         if (prevPeriod) setPeriodo([prevPeriod])
       }
     } catch (err) {
-      setError(err?.message || 'No se pudo cargar kpi_reclutadores_consolidado')
+      if (request === loadSequenceRef.current) setError(err?.message || 'No se pudo cargar kpi_reclutadores_consolidado')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (request === loadSequenceRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [periodo, periodoReclutado])
 
@@ -929,7 +941,7 @@ function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
           placeholder="Periodo ingreso"
           options={periodoOptions}
           values={periodo}
-          onChange={(vals) => { setPeriodo(vals); setGrupo([]) }}
+          onChange={(vals) => { selectPeriodo(vals); setGrupo([]) }}
         />
         <KpiMultiSelect
           label="Periodo inicio"
@@ -1271,8 +1283,8 @@ function KpiReclutadoresDashboard({ userProfile = null, currentRole = null }) {
         <MaquetaBonosReclutadores
           kpiRows={rows}
           userProfile={userProfile}
-          periodoSeleccionado={Array.isArray(periodo) ? (periodo[0] || currentOperativePeriodo()) : (periodo || currentOperativePeriodo())}
-          onSelectPeriodo={(p) => setPeriodo([p])}
+          periodoSeleccionado={periodoMaqueta}
+          onSelectPeriodo={(p) => selectPeriodo([p])}
           periodosDisponibles={periodoOptions}
         />
       )}

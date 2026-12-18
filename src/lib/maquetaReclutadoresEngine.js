@@ -118,7 +118,7 @@ export function getAlcanceDia1(pctCumplimiento, cargoClave = 'ASISTENTE') {
   const val = Number(pctCumplimiento) || 0
   const c = String(cargoClave).toUpperCase()
 
-  // Supervisor (Aldo Medina): Piso estricto en 85.00% para liberar bono
+  // Escala del modelo de supervisor con piso de 85.00%.
   if (c === 'SUPERVISOR') {
     if (val >= 120.00) return { alcance: 100.00, tramo: '≥ 120.00%', semaforo: 'VERDE' }
     if (val >= 110.00) return { alcance: 95.00, tramo: '110.00% a 119.99%', semaforo: 'VERDE' }
@@ -205,6 +205,18 @@ export function fmtPct(num) {
 }
 
 // ── 3. MOTOR PRINCIPAL DE CÁLCULO DE MAQUETA Y BONOS ─────────────────────────
+export function filtrarBasePorIngresoOp(rows, periodo) {
+  const normalizar = value => String(value ?? '').replace(/\D/g, '').slice(0, 6)
+  const seleccionado = normalizar(periodo)
+  if (!seleccionado) return rows
+
+  return rows.filter(row => {
+    const efectivo = normalizar(row.periodo_efectivo)
+    const fechaIngreso = String(row.fecha_ingreso_op ?? '').match(/^\d{4}-\d{2}(?=-|$)/)?.[0]
+    return (efectivo || normalizar(fechaIngreso)) === seleccionado
+  })
+}
+
 /**
  * @param {Array} kpiRows - Filas filtradas de kpi_reclutadores_consolidado
  * @param {Array} equipoList - Lista de equipo_reclutamiento
@@ -508,30 +520,31 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
     const { docKey, master, tipoMatch } = op
     const cargoClave = master?.cargoClave || clasificarCargoReclutador(master?.cargo)
     const configCargo = MATRIZ_CARGOS[cargoClave] || MATRIZ_CARGOS.ASISTENTE
-    const esLider = configCargo.esLiderazgo
+    // Aldo se liquida con la regla de coordinación sin cambiar su cargo ni su bono base.
+    const cargoEvaluacion = master?.documento === '44671385' ? 'COORDINADOR' : cargoClave
+    const configEvaluacion = MATRIZ_CARGOS[cargoEvaluacion] || configCargo
 
     // Metas y cumplimiento operativo del reclutador
     let pctDia1Operativo = op.dia1Meta > 0 ? round2((op.dia1 / op.dia1Meta) * 100) : 0
     let pctDotacionOperativo = op.rq > 0 ? round2((op.dotacion / op.rq) * 100) : 0
 
     // Si es posición de liderazgo (Coordinador, Jefe, Supervisor), se evalúa sobre la media/suma consolidada del equipo
-    const evaluadoSobreEquipo = esLider || (cargoClave === 'COORDINADOR' || cargoClave === 'SUPERVISOR')
+    const evaluadoSobreEquipo = configEvaluacion.esLiderazgo
     const pctDia1ParaMaqueta = evaluadoSobreEquipo ? mediaEquipoPctDia1 : pctDia1Operativo
     const pctDotacionParaMaqueta = evaluadoSobreEquipo ? mediaEquipoPctDotacion : pctDotacionOperativo
 
     // Pesos según modelo
-    const isSupervisor = cargoClave === 'SUPERVISOR' || String(master?.cargo || '').toUpperCase().includes('SUPERVISOR')
-    const pesoDia1 = isSupervisor ? 100.00 : (isSheetsOficial ? 50.00 : configCargo.pesoDia1)
-    const pesoDotacion = isSupervisor ? 0.00 : (isSheetsOficial ? 40.00 : configCargo.pesoDotacion)
-    const pesoCalidad = isSupervisor ? 0.00 : (isSheetsOficial ? 10.00 : configCargo.pesoCalidad)
-    const pesoProcesosAdm = isSheetsOficial ? 0.00 : configCargo.pesoProcesosAdm
+    const isSupervisor = cargoEvaluacion === 'SUPERVISOR'
+    const pesoDia1 = isSupervisor ? 100.00 : (isSheetsOficial ? 50.00 : configEvaluacion.pesoDia1)
+    const pesoDotacion = isSupervisor ? 0.00 : (isSheetsOficial ? 40.00 : configEvaluacion.pesoDotacion)
+    const pesoCalidad = isSupervisor ? 0.00 : (isSheetsOficial ? 10.00 : configEvaluacion.pesoCalidad)
+    const pesoProcesosAdm = isSheetsOficial ? 0.00 : configEvaluacion.pesoProcesosAdm
 
     // Búsqueda en Maqueta (% Alcance)
-    const escalaCargoD1 = isSupervisor ? 'SUPERVISOR' : (isSheetsOficial ? 'ASISTENTE' : cargoClave)
-    const escalaCargoDot = isSupervisor ? 'SUPERVISOR' : (isSheetsOficial ? 'ASISTENTE' : cargoClave)
+    const escalaCargo = isSheetsOficial && !isSupervisor ? 'ASISTENTE' : cargoEvaluacion
 
-    const objAlcanceD1 = getAlcanceDia1(pctDia1ParaMaqueta, escalaCargoD1)
-    const objAlcanceDot = getAlcanceDotacion(pctDotacionParaMaqueta, escalaCargoDot)
+    const objAlcanceD1 = getAlcanceDia1(pctDia1ParaMaqueta, escalaCargo)
+    const objAlcanceDot = getAlcanceDotacion(pctDotacionParaMaqueta, escalaCargo)
 
     const alcanceDia1 = objAlcanceD1.alcance
     const alcanceDotacion = objAlcanceDot.alcance
@@ -624,7 +637,7 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
       alias: master?.alias || '',
       cargo: master?.cargo || configCargo.label,
       cargoClave,
-      configCargo,
+      configCargo: configEvaluacion,
       estado: master?.estado || 'ACTIVO',
       fechaIngreso: master?.fechaIngreso || null,
       fechaCese: master?.fechaCese || null,
