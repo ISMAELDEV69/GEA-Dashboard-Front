@@ -135,7 +135,8 @@ const isGrupoSegmentoMatch = (g, targetSegmento) => {
 
 export default function MetasManagement({ currentRole }) {
   const [vista, setVista] = useState('asignacion')
-  const canAssign = ['admin', 'jefe_rys'].includes(currentRole)
+  const canAssign = ['admin', 'jefe_rys', 'coordinador_rys'].includes(currentRole)
+  const canImport = ['admin', 'jefe_rys'].includes(currentRole)
   const [grupos, setGrupos] = useState([])
   const [reclutadores, setReclutadores] = useState([])
   const [loading, setLoading] = useState(true)
@@ -479,7 +480,7 @@ export default function MetasManagement({ currentRole }) {
                 <Users size={16} /> Asignar equipo
               </button>
             )}
-            {canAssign && (
+            {canImport && (
               <button type="button" onClick={() => setImportOpen(true)} disabled={loading} className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-normal)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-bold hover:bg-[var(--bg-muted)] disabled:opacity-50">
                 <FileUp size={14} /> Importar Excel
               </button>
@@ -801,7 +802,7 @@ export default function MetasManagement({ currentRole }) {
       </>}
 
       {/* Edit Goal / Team Modal */}
-      {canAssign && importOpen && <MetasImportacionRyS grupos={grupos} reclutadores={reclutadores} onClose={() => setImportOpen(false)} />}
+      {canImport && importOpen && <MetasImportacionRyS grupos={grupos} reclutadores={reclutadores} onClose={() => setImportOpen(false)} />}
       {assignmentOpen && createPortal(
         <div
           className="fixed inset-0 z-[200] flex items-center justify-center p-4 sm:p-6"
