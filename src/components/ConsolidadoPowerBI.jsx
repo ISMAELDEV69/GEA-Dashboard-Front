@@ -1116,13 +1116,9 @@ export default function ConsolidadoPowerBI({ userProfile }) {
       if (dni) {
         const gpeNorm = normalizeGpe(d.grupo_cap);
         const campNorm = normalizeCampana(d.campana);
-        if (gpeNorm && gpeNorm !== 'Sin GPE') {
-          approvedGroupDescSet.add(`${dni}|${gpeNorm}`);
-          approvedGroupDescSet.add(`${dni}|${cleanCodeKey(gpeNorm)}`);
-          if (campNorm && campNorm !== 'SIN CAMPAÑA') {
-            approvedGroupDescSet.add(`${dni}|${campNorm}|${gpeNorm}`);
-            approvedGroupDescSet.add(`${dni}|${campNorm}|${cleanCodeKey(gpeNorm)}`);
-          }
+        if (gpeNorm && gpeNorm !== 'Sin GPE' && campNorm && campNorm !== 'SIN CAMPAÑA') {
+          approvedGroupDescSet.add(`${dni}|${campNorm}|${gpeNorm}`);
+          approvedGroupDescSet.add(`${dni}|${campNorm}|${cleanCodeKey(gpeNorm)}`);
         }
       }
     });
@@ -1192,9 +1188,7 @@ export default function ConsolidadoPowerBI({ userProfile }) {
       const rowCamp = normalizeCampana(row._campana || row.campana);
       const isDiscountInThisGroup = 
         (rowCamp && rowGpe && approvedGroupDescSet.has(`${doc}|${rowCamp}|${rowGpe}`)) || 
-        (rowCamp && rowGpe && approvedGroupDescSet.has(`${doc}|${rowCamp}|${cleanCodeKey(rowGpe)}`)) ||
-        (rowGpe && approvedGroupDescSet.has(`${doc}|${rowGpe}`)) ||
-        (rowGpe && approvedGroupDescSet.has(`${doc}|${cleanCodeKey(rowGpe)}`));
+        (rowCamp && rowGpe && approvedGroupDescSet.has(`${doc}|${rowCamp}|${cleanCodeKey(rowGpe)}`));
 
       return estadoFinalCohorteAsistencia(row, rows, isDiscountInThisGroup);
     };

@@ -669,15 +669,11 @@ export function getDescuentosSetGlobal() {
       const rawGrupo = String(d.grupo_cap || '').trim().toUpperCase();
       const cleanCode = cleanGroupCode(d.grupo_cap);
 
-      if (dni) {
-        // Llaves compuestas estrictas: DNI + Campaña + Grupo
-        if (camp && grupo) set.add(`${dni}|${camp}|${grupo}`);
-        if (camp && rawGrupo) set.add(`${dni}|${camp}|${rawGrupo}`);
-        if (camp && cleanCode) set.add(`${dni}|${camp}|${cleanCode}`);
-        set.add(makeDescuentoKey(dni, d.campana, d.grupo_cap));
-        // Llaves compuestas por DNI + Campaña (evita contaminación cruzada entre campañas)
-        if (camp && camp !== 'SIN CAMPANA') set.add(`${dni}|${camp}`);
-      }
+      if (!dni || !camp || !grupo || ['SINCAMPAÑA', 'SINCAMPANA'].includes(camp)) return;
+      // Una autorización corresponde al documento, la campaña y el grupo.
+      set.add(makeDescuentoKey(dni, d.campana, d.grupo_cap));
+      if (rawGrupo) set.add(`${dni}|${camp}|${rawGrupo}`);
+      if (cleanCode) set.add(`${dni}|${camp}|${cleanCode}`);
     });
     return set;
   });
@@ -777,8 +773,7 @@ export async function fetchAllConsolidado({ periodo = null, all = false, since =
         row.isDescuento = descSet.has(makeDescuentoKey(row.documento, row.campana, row.codigo_grupo)) ||
                           descSet.has(makeDescuentoKey(row.documento, row.campana, row.grupo)) ||
                           (camp && descSet.has(`${doc}|${camp}|${cleanGroupCode(grp)}`)) ||
-                          (camp && descSet.has(`${doc}|${camp}|${normalizeGPE(grp)}`)) ||
-                          (camp && descSet.has(`${doc}|${camp}`));
+                          (camp && descSet.has(`${doc}|${camp}|${normalizeGPE(grp)}`));
       }
     }
 
@@ -9653,7 +9648,6 @@ export async function calculateMetricasResumenCapacitacionFast(
       const isDescuentoDoc = !iopRecord && (
         descSet.has(makeDescuentoKey(doc, campana, grupo_codigo)) ||
         (campNormDesc && descSet.has(`${doc}|${campNormDesc}|${cleanGroupCode(grupo_codigo)}`)) ||
-        (campNormDesc && campNormDesc !== 'SIN CAMPANA' && descSet.has(`${doc}|${campNormDesc}`)) ||
         hasDescInRecords
       );
 
