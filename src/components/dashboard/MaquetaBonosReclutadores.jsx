@@ -1514,8 +1514,15 @@ function MaquetaBonosPorPeriodo({
                                       <span className="font-black text-emerald-400 text-sm tracking-tight">
                                         S/ {Number(f.bonoNeto || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                       </span>
-                                      <span className="text-[8px] font-black text-emerald-300 bg-emerald-950/90 px-1.5 py-0.5 rounded border border-emerald-600/60 uppercase tracking-wider">
-                                        COMISIONA
+                                      <span
+                                        className={`text-[8px] font-black px-1.5 py-0.5 rounded border uppercase tracking-wider ${
+                                          f.bonoFijoGarantizado
+                                            ? 'text-cyan-300 bg-cyan-950/90 border-cyan-600/60'
+                                            : 'text-emerald-300 bg-emerald-950/90 border-emerald-600/60'
+                                        }`}
+                                        title={f.bonoFijoGarantizado ? 'Bono fijo garantizado S/ 300.00 independiente de indicadores' : undefined}
+                                      >
+                                        {f.bonoFijoGarantizado ? 'BONO FIJO' : 'COMISIONA'}
                                       </span>
                                     </div>
                                   ) : (
@@ -1536,13 +1543,13 @@ function MaquetaBonosPorPeriodo({
                                     {f.bonoNeto > 0 ? (
                                       <>
                                         <div className="flex items-center gap-1.5">
-                                          <span className="text-[9px] text-slate-400 font-sans font-medium">Efectivo 60%:</span>
+                                          <span className="text-[9px] text-slate-400 font-sans font-medium">Efectivo {f.pctEfectivo ?? 60}%:</span>
                                           <span className="text-emerald-300 font-bold">
                                             S/ {Number(f.bonoEfectivo || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                           </span>
                                         </div>
                                         <div className="flex items-center gap-1.5">
-                                          <span className="text-[9px] text-slate-400 font-sans font-medium">Sodexo 40%:</span>
+                                          <span className="text-[9px] text-slate-400 font-sans font-medium">Sodexo {f.pctSodexo ?? 40}%:</span>
                                           <span className="text-amber-300 font-bold">
                                             S/ {Number(f.bonoSodexo || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                           </span>
@@ -1753,8 +1760,12 @@ function MaquetaBonosPorPeriodo({
                                       <span className="font-black text-emerald-400 text-xs">
                                         S/ {Number(f.bonoNeto || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                       </span>
-                                      <span className="text-[8px] font-bold text-emerald-300 bg-emerald-950/80 px-1 rounded border border-emerald-700/50">
-                                        COMISIONA
+                                      <span className={`text-[8px] font-bold px-1 rounded border ${
+                                        f.bonoFijoGarantizado
+                                          ? 'text-cyan-300 bg-cyan-950/80 border-cyan-700/50'
+                                          : 'text-emerald-300 bg-emerald-950/80 border-emerald-700/50'
+                                      }`}>
+                                        {f.bonoFijoGarantizado ? 'BONO FIJO' : 'COMISIONA'}
                                       </span>
                                     </div>
                                   ) : (

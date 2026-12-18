@@ -243,6 +243,10 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
     const alias = norm(eq.alias)
     const alix = norm(eq.alix)
     const doc = String(eq.documento || '').trim()
+    const rawEf = eq.pct_efectivo !== null && eq.pct_efectivo !== undefined && eq.pct_efectivo !== '' ? Number(eq.pct_efectivo) : NaN
+    const rawSod = eq.pct_sodexo !== null && eq.pct_sodexo !== undefined && eq.pct_sodexo !== '' ? Number(eq.pct_sodexo) : NaN
+    const hasValidSplit = Number.isFinite(rawEf) && Number.isFinite(rawSod) && rawEf >= 0 && rawSod >= 0 && (rawEf + rawSod > 0)
+
     const info = {
       documento: doc,
       nombresCompletos: `${apP} ${apM} ${nomb}`.trim() || eq.alias || 'RECLUTADOR',
@@ -251,8 +255,8 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
       cargoClave: clasificarCargoReclutador(eq.cargo),
       estado: (eq.estado || 'ACTIVO').trim().toUpperCase(),
       bonoBruto: Number(eq.bono) > 0 ? Number(eq.bono) : (MATRIZ_CARGOS[clasificarCargoReclutador(eq.cargo)]?.bonoDefault || 400),
-      pctEfectivo: Number(eq.pct_efectivo) >= 0 ? Number(eq.pct_efectivo) : 60,
-      pctSodexo: Number(eq.pct_sodexo) >= 0 ? Number(eq.pct_sodexo) : 40,
+      pctEfectivo: hasValidSplit ? rawEf : undefined,
+      pctSodexo: hasValidSplit ? rawSod : undefined,
       fechaIngreso: eq.fecha_ingreso || null,
       fechaCese: eq.fecha_cese || null,
     }
@@ -575,9 +579,16 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
 
     const totalPuntosPct = round2(puntosDia1 + puntosDotacion + puntosCalidad + puntosProcesosAdm)
 
+    // Tania León Acosta (Jefa de Reclutamiento y Selección): bono fijo garantizado de S/ 300.00 sin depender de indicadores
+    const isTaniaJefa =
+      docKey === '73629551' ||
+      master?.documento === '73629551' ||
+      norm(master?.nombresCompletos || op.nombreOriginal).includes('LEON ACOSTA TANIA') ||
+      (cargoClave === 'COORDINADOR' && norm(master?.alias || op.nombreOriginal) === 'TANIA')
+
     // Bono Bruto y Distribución Financiera
     const defaultBono = (['ANALISTA', 'SUPERVISOR'].includes(cargoClave)) ? 800 : (configCargo.bonoDefault || 400)
-    const bonoBruto = master?.bonoBruto || defaultBono
+    const bonoBruto = isTaniaJefa ? 300 : (master?.bonoBruto || defaultBono)
     const pctEfectivo = master?.pctEfectivo !== undefined ? master.pctEfectivo : (isSheetsOficial ? 60 : configCargo.pctEfectivoDefault)
     const pctSodexo = master?.pctSodexo !== undefined ? master.pctSodexo : (isSheetsOficial ? 40 : configCargo.pctSodexoDefault)
 
@@ -619,9 +630,11 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
 
     // Valla Mínima de Activación (Trigger): en modelo oficial Sheets no hay valla mínima (se liquidan los puntos acumulados)
     const vallaMinima = options.vallaMinima !== undefined ? Number(options.vallaMinima) : (isSheetsOficial ? 0 : 45.00)
-    const pasaValla = totalPuntosPct >= vallaMinima
+    const pasaValla = isTaniaJefa ? factorCese > 0 : totalPuntosPct >= vallaMinima
 
-    const bonoNeto = pasaValla ? round2(bonoBruto * (totalPuntosPct / 100) * factorCese) : 0.00
+    const bonoNeto = isTaniaJefa
+      ? round2(bonoBruto * factorCese)
+      : (pasaValla ? round2(bonoBruto * (totalPuntosPct / 100) * factorCese) : 0.00)
     const bonoEfectivo = pasaValla ? round2(bonoNeto * (pctEfectivo / 100)) : 0.00
     const bonoSodexo = pasaValla ? round2(bonoNeto * (pctSodexo / 100)) : 0.00
 
@@ -716,6 +729,9 @@ export function calcularMaquetaBonosReclutadores(kpiRows = [], equipoList = [], 
       bonoNeto,
       bonoEfectivo,
       bonoSodexo,
+      factorCese,
+      diasTrabajadosPeriodo,
+      bonoFijoGarantizado: isTaniaJefa,
       semaforoGlobal
     })
   }
