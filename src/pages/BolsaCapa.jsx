@@ -797,6 +797,11 @@ export default function BolsaCapa({ grupos = [], campanas = [], postulantes = []
       setMessage({ tone: 'error', text: 'Elige o crea un grupo de capa primero.' })
       return
     }
+    const periodoNomina = String(selectedGrupo.periodo || '').trim()
+    if (!periodoNomina) {
+      setMessage({ tone: 'error', text: 'El grupo no tiene período de inicio en Capacidad. Completa ese dato antes de agregar personas a Nóminas.' })
+      return
+    }
     const seleccionados = people.filter((p) => selectedDnis.has(p.documento))
     if (!seleccionados.length) {
       setMessage({
@@ -919,7 +924,7 @@ export default function BolsaCapa({ grupos = [], campanas = [], postulantes = []
           campana: getCampanaVal(selectedGrupo),
           segmento: selectedGrupo.segmento || inferSegmento(selectedGrupo.campana),
           grupo_codigo: getCodigoVal(selectedGrupo),
-          periodo_reclutado: selectedGrupo.periodo_ingreso_op || selectedGrupo.periodo || null,
+          periodo_reclutado: periodoNomina,
           semana_trabajo: semanaNum,
           modalidad: selectedGrupo.modalidad || hist.modalidad || 'PRESENCIAL',
           condicion: selectedGrupo.condicion || hist.condicion || 'FULL TIME',
