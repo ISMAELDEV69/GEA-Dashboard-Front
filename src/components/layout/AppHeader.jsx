@@ -31,9 +31,11 @@ import {
   marcarNotificacionesDescuentosLeidas
 } from '../../lib/dataService'
 import { supabase } from '../../lib/supabase'
+import { fetchNotificacionesBajasOjt, marcarNotificacionesBajasOjtLeidas } from '../../lib/notificacionesBajasOjt'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { Badge } from '../ui/badge'
 import GeaLogo from '../GeaLogo'
+import DetalleBajaOjt from './DetalleBajaOjt'
 
 
 const BREADCRUMB_MAP = {
@@ -112,6 +114,8 @@ export default function AppHeader({
   const notificaciones = inbox.userId === userId ? inbox.rows : []
   const loadingNotifs = Boolean(userId) && inbox.userId !== userId
   const [isOpenNotifs, setIsOpenNotifs] = useState(false)
+  const [detalleOjtId, setDetalleOjtId] = useState(null)
+  const detalleOjt = notificaciones.find(n => n.esBajaOjt && n.id === detalleOjtId)
   const bellRef = useRef(null)
   const notifsPanelRef = useRef(null)
   const notifsId = useId()
@@ -125,19 +129,24 @@ export default function AppHeader({
     const request = nextNotificationRequest()
 
     try {
-      const [general, descuentos] = await Promise.allSettled([
+      const [general, descuentos, bajasOjt] = await Promise.allSettled([
         fetchNotificaciones({ rol: currentRole || realRole, limit: 35 }),
         fetchNotificacionesDescuentos(userId, 35),
+        fetchNotificacionesBajasOjt(userId, 35),
       ])
       if (request !== notificationRequest.current) return
 
       if (descuentos.status === 'rejected') {
         console.warn('No se pudieron cargar las alertas de descuentos:', descuentos.reason)
       }
+      if (bajasOjt.status === 'rejected') {
+        console.warn('No se pudieron cargar las alertas de OJT:', bajasOjt.reason)
+      }
 
       const rows = [
         ...(general.value || []),
         ...(descuentos.value || []).map(n => ({ ...n, esDescuento: true })),
+        ...(bajasOjt.value || []),
       ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 35)
       setInbox({ userId, rows })
     } catch (e) {
@@ -159,6 +168,7 @@ export default function AppHeader({
 
     let channel = null
     let discountsChannel = null
+    let bajasOjtChannel = null
     try {
       if (supabase?.channel) {
         channel = supabase.channel('realtime_notificaciones_header')
@@ -169,6 +179,12 @@ export default function AppHeader({
         discountsChannel = supabase.channel(`notificaciones_descuentos:${userId}`)
           .on('postgres_changes', {
             event: '*', schema: 'public', table: 'notificaciones_descuentos',
+            filter: `usuario_destinatario_id=eq.${userId}`
+          }, cargarNotificaciones)
+          .subscribe()
+        bajasOjtChannel = supabase.channel(`notificaciones_bajas_ojt:${userId}`)
+          .on('postgres_changes', {
+            event: '*', schema: 'public', table: 'notificaciones_bajas_ojt',
             filter: `usuario_destinatario_id=eq.${userId}`
           }, cargarNotificaciones)
           .subscribe()
@@ -184,6 +200,7 @@ export default function AppHeader({
       window.removeEventListener('gea-notificaciones-actualizadas', handleLocalEvent)
       if (channel) supabase.removeChannel(channel)
       if (discountsChannel) supabase.removeChannel(discountsChannel)
+      if (bajasOjtChannel) supabase.removeChannel(bajasOjtChannel)
     }
   }, [cargarNotificaciones, userId, nextNotificationRequest])
 
@@ -230,14 +247,16 @@ export default function AppHeader({
 
   const marcarLeida = async (notificacion) => {
     try {
-      if (notificacion.esDescuento) {
+      if (notificacion.esBajaOjt) {
+        await marcarNotificacionesBajasOjtLeidas(userId, notificacion.id)
+      } else if (notificacion.esDescuento) {
         await marcarNotificacionesDescuentosLeidas(userId, notificacion.id)
       } else {
         await marcarNotificacionLeida(notificacion.id)
       }
       setInbox(prev => prev.userId === userId ? {
         ...prev,
-        rows: prev.rows.map(n => n.id === notificacion.id && n.esDescuento === notificacion.esDescuento
+        rows: prev.rows.map(n => n.id === notificacion.id && n.esDescuento === notificacion.esDescuento && n.esBajaOjt === notificacion.esBajaOjt
           ? { ...n, leido: true }
           : n)
       } : prev)
@@ -250,9 +269,13 @@ export default function AppHeader({
     const results = await Promise.allSettled([
       marcarTodasNotificacionesLeidas(currentRole || realRole),
       marcarNotificacionesDescuentosLeidas(userId),
+      marcarNotificacionesBajasOjtLeidas(userId),
     ])
     if (results[1].status === 'rejected') {
       console.warn('No se pudieron marcar las alertas de descuentos como leídas:', results[1].reason)
+    }
+    if (results[2].status === 'rejected') {
+      console.warn('No se pudieron marcar las alertas de OJT como leídas:', results[2].reason)
     }
     await cargarNotificaciones()
   }
@@ -260,6 +283,10 @@ export default function AppHeader({
   const handleAccionNotif = async (n) => {
     if (!n.leido) await marcarLeida(n)
     setIsOpenNotifs(false)
+    if (n.esBajaOjt) {
+      setDetalleOjtId(n.id)
+      return
+    }
     const target = (n.esDescuento ? ACCIONES_DESCUENTOS[n.tipo]?.view : n.datos?.target_view) || 'bolsa_capa'
     if (onNavigate) {
       onNavigate(target)
@@ -285,6 +312,10 @@ export default function AppHeader({
 
   return (
     <header className="h-14 bg-[var(--bg-surface)] border-b border-[var(--border-normal)] px-4 flex items-center justify-between shrink-0 z-20">
+      {detalleOjt && <DetalleBajaOjt alerta={detalleOjt} onClose={() => {
+        setDetalleOjtId(null)
+        bellRef.current?.focus()
+      }} />}
       
       {/* ─────────────────────────────────────────────────────────────
           1. BREADCRUMBS DINÁMICOS
@@ -502,7 +533,7 @@ export default function AppHeader({
                     const isNomina = n.tipo === 'carga_nomina_capa'
                     return (
                       <div
-                        key={n.esDescuento ? `descuento-${n.id}` : n.id}
+                        key={n.esBajaOjt ? `ojt-${n.id}` : n.esDescuento ? `descuento-${n.id}` : n.id}
                         onClick={() => handleAccionNotif(n)}
                         className={`p-3 transition-colors cursor-pointer relative group ${
                           !n.leido
@@ -532,7 +563,7 @@ export default function AppHeader({
                               <span className={`text-[10px] font-black uppercase tracking-wider ${
                                 isApertura ? 'text-amber-400' : isNomina ? 'text-cyan-400' : 'text-[var(--text-muted)]'
                               }`}>
-                                {accionDescuento?.label || (isApertura ? 'Apertura de Grupo' : isNomina ? 'Carga Nómina' : 'Notificación')}
+                                {n.esBajaOjt ? 'Baja en OJT' : accionDescuento?.label || (isApertura ? 'Apertura de Grupo' : isNomina ? 'Carga Nómina' : 'Notificación')}
                               </span>
                               <span className="text-[10px] text-[var(--text-muted)]">
                                 {formatTimeAgo(n.created_at)}
@@ -578,7 +609,7 @@ export default function AppHeader({
                                 }}
                                 className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 group-hover:underline"
                               >
-                                {accionDescuento?.link || 'Validar en Bolsa de Capa'}
+                                {n.esBajaOjt ? 'Ver detalle de la baja' : accionDescuento?.link || 'Validar en Bolsa de Capa'}
                                 <ExternalLink size={11} />
                               </button>
 
