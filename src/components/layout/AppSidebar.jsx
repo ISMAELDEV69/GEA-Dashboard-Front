@@ -23,7 +23,8 @@ import {
   Award,
   BanknoteIcon,
   PieChart,
-  MapPin
+  MapPin,
+  BookOpen
 } from 'lucide-react'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { Badge } from '../ui/badge'
@@ -33,6 +34,12 @@ import FlappyPenguinGame from '../penguin/FlappyPenguinGame'
 
 // Estructura de navegación agrupada semánticamente
 export const NAV_SECTIONS = [
+  {
+    title: 'Ayuda',
+    items: [
+      { id: 'guia_plataforma', label: 'Guía de la plataforma', icon: BookOpen, description: 'Inducción de Reclutamiento y Capacitación' },
+    ]
+  },
   {
     title: 'Analítica & Reportes',
     items: [

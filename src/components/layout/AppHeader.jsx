@@ -21,7 +21,8 @@ import {
   Users,
   ExternalLink,
   X,
-  AlertCircle
+  AlertCircle,
+  BookOpen
 } from 'lucide-react'
 import {
   fetchNotificaciones,
@@ -68,6 +69,14 @@ const BREADCRUMB_MAP = {
   dashboards_admin: { section: 'Administración', label: 'Gestor Dashboards' },
   auditlogs: { section: 'Administración', label: 'Registro de Auditoría' },
   perfil: { section: 'Configuración', label: 'Mi Perfil' },
+  guia_plataforma: { section: 'Ayuda', label: 'Guía de la plataforma' },
+}
+
+const GUIA_POR_VISTA = {
+  nomina: 'nominas',
+  nominas_completar: 'nominas',
+  asistencia: 'marcacion',
+  reportedia1: 'marcacion',
 }
 
 const VIEW_ROLE_MODES = [
@@ -105,8 +114,10 @@ export default function AppHeader({
   onSelectViewRole,
   onGoToPortal,
   onOpenOreoResumen,
-  onNavigate
+  onNavigate,
+  puedeAbrirGuia = false
 }) {
+  const temaGuia = GUIA_POR_VISTA[activeView]
   const breadcrumb = BREADCRUMB_MAP[activeView] || { section: 'GEA DataCenter', label: 'Plataforma' }
 
   const userId = userProfile?.id
@@ -418,6 +429,15 @@ export default function AppHeader({
               })}
             </div>
           </div>
+        )}
+
+        {puedeAbrirGuia && temaGuia && (
+          <button type="button" title="¿Cómo se usa?" aria-label="¿Cómo se usa?"
+            onClick={() => onNavigate?.('guia_plataforma', temaGuia)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:border-cyan-500 hover:text-cyan-500">
+            <BookOpen size={15} />
+            <span className="hidden xl:inline">¿Cómo se usa?</span>
+          </button>
         )}
 
         {/* Botón Refrescar Datos */}

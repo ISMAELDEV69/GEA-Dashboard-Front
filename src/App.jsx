@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, useTransition } from 'react'
 import {
   LayoutDashboard, UserPlus, ClipboardCheck, History,
-  Activity, Loader2, Target, GraduationCap, Layers, BarChart3, Users, UserCheck, Shield, Eye, Radio, Award, BanknoteIcon, PieChart, MapPin
+  Activity, Loader2, Target, GraduationCap, Layers, BarChart3, Users, UserCheck, Shield, Eye, Radio, Award, BanknoteIcon, PieChart, MapPin, BookOpen
 } from 'lucide-react'
 
 // ── Vistas Críticas / Modales Síncronos ──────────────────────────────────────────
@@ -21,6 +21,7 @@ import { BackgroundTasksProvider } from './context/BackgroundTasksContext'
 import OreoExecutiveModal from './components/dashboard/OreoExecutiveModal'
 import GeaMascotCompanion from './components/GeaMascotCompanion'
 import { supabase } from './lib/supabase'
+import { rolesGuia } from './lib/guiaPlataforma'
 import {
   DB_MODE,
   fetchPostulantes,
@@ -82,6 +83,7 @@ const PostulantesTable = lazyWithRetry(() => import('./components/PostulantesTab
 const PerformanceScorecardIndividual = lazyWithRetry(() => import('./components/dashboard/PerformanceScorecardIndividual'))
 const HomeSelector = lazyWithRetry(() => import('./components/HomeSelector'))
 const UbicacionView = lazyWithRetry(() => import('./pages/UbicacionView'))
+const GuiaPlataforma = lazyWithRetry(() => import('./pages/GuiaPlataforma'))
 
 // ── RBAC: Navegación de Vistas por Rol ──────────────────────────────────────────
 export const ALL_NAV = [
@@ -115,6 +117,7 @@ export const ALL_NAV = [
   { id: 'role_permissions', label: 'Permisos de Roles', icon: Shield, description: 'Gestor de Accesos', roles: ['admin'] },
   { id: 'users', label: 'Usuarios', icon: Users, description: 'Gestión de Cuentas', roles: ['admin', 'coordinador_rys', 'jefe_rys', 'coordinador_capacitacion', 'jefe_capacitacion'] },
   { id: 'auditlogs', label: 'Auditoría', icon: History, description: 'Historial de Cambios', roles: ['admin'] },
+  { id: 'guia_plataforma', label: 'Guía de la plataforma', icon: BookOpen, description: 'Inducción de Reclutamiento y Capacitación', roles: rolesGuia },
 ]
 
 export default function App() {
@@ -228,6 +231,7 @@ export default function App() {
 
   // ── Estado de Vista & Transiciones Ultrarrápidas ────────────────────────────
   const [activeView, setActiveView] = useState('portal')
+  const [temaGuia, setTemaGuia] = useState(null)
   const [, startTransition] = useTransition()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -320,8 +324,9 @@ export default function App() {
     hasAutoOpenedOreoRef.current = true
   }, [effectiveSession, session, userProfile])
 
-  const handleNavigate = useCallback((viewId) => {
+  const handleNavigate = useCallback((viewId, tema = null) => {
     startTransition(() => {
+      if (viewId === 'guia_plataforma') setTemaGuia(tema)
       setActiveView(viewId)
     })
   }, [startTransition])
@@ -699,6 +704,7 @@ export default function App() {
                   onGoToPortal={() => handleNavigate('portal')}
                   onOpenOreoResumen={isDirectivoOrAdmin ? () => setIsOreoModalOpen(true) : null}
                   onNavigate={handleNavigate}
+                  puedeAbrirGuia={navItems.some(item => item.id === 'guia_plataforma')}
                 />
 
                 {/* Banner de Advertencia en Modo Local / Offline */}
@@ -741,6 +747,10 @@ export default function App() {
 
                   {!loading && !error && (
                     <Suspense fallback={<ViewLoadingSkeleton />}>
+                      {activeView === 'guia_plataforma' && navItems.some(item => item.id === 'guia_plataforma') && (
+                        <GuiaPlataforma key={`${currentRole}-${temaGuia || ''}`} rol={currentRole} temaInicial={temaGuia}
+                          navItems={navItems} onNavigate={handleNavigate} />
+                      )}
                       {/* 0. KPIS Individuales 360° (Reclutadores & Formadores) */}
                       <KeepAliveView viewId="scorecard_individual" activeView={activeView}>
                         {navItems.some(i => i.id === 'scorecard_individual') && (
