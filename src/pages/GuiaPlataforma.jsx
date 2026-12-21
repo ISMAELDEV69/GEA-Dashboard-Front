@@ -14,6 +14,8 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
   const Icono = iconos[seleccion.tema]
   const media = `${import.meta.env.BASE_URL}guia/${seleccion.tema}`
 
+  const versionVideo = 'capturas-portal'
+
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-base)] text-[var(--text-primary)]">
       <div className="mx-auto max-w-7xl space-y-6 px-4 py-5 sm:px-7 sm:py-8">
@@ -78,13 +80,13 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
                 )}
               </div>
               <figure className="mt-5">
-                <video key={media} controls playsInline preload="none" poster={`${media}.jpg`} aria-label={`Demostración de ${tema.titulo}`}
+                <video key={media} controls playsInline preload="none" poster={`${media}.jpg?v=${versionVideo}`} aria-label={`Demostración de ${tema.titulo}`}
                   className="aspect-video w-full rounded-xl bg-slate-950 object-contain">
-                  <source src={`${media}.mp4`} type="video/mp4" />
-                  <track kind="captions" label="Español" srcLang="es" src={`${media}.vtt`} default />
+                  <source src={`${media}.mp4?v=${versionVideo}`} type="video/mp4" />
+                  <track kind="captions" label="Español" srcLang="es" src={`${media}.vtt?v=${versionVideo}`} default />
                   Tu navegador no puede reproducir el video.
                 </video>
-                <figcaption className="mt-2 text-xs text-[var(--text-muted)]">Demostración con datos ficticios · narración y subtítulos en español.</figcaption>
+                <figcaption className="mt-2 text-xs text-[var(--text-muted)]">Capturas del portal con datos ficticios · narración y subtítulos en español.</figcaption>
               </figure>
               <h3 className="mt-6 text-base font-bold">Pasos</h3>
               <ol className="mt-3 list-decimal space-y-3 pl-6 text-sm leading-relaxed marker:font-bold marker:text-cyan-600 dark:marker:text-cyan-300">

@@ -56,7 +56,7 @@ export const guiaTemas = {
       reclutamiento: [
         'En Nóminas, selecciona el mismo período, semana, segmento, campaña y GPE que se usaron para adjudicar.',
         'En Operación & Capa, registra ASISTIO o FALTA en la columna Día 1 y agrega una observación cuando corresponda.',
-        'Si tienes acceso al Reporte Día 1, abre Por resolver y revisa las diferencias por persona y el equipo que debe atenderlas.',
+        'Si tienes acceso al Reporte Día 1, abre el detalle del grupo y revisa la auditoría y conciliación de Día 1.',
       ],
       capacitacion: [
         'Abre Marcación de Asistencia, selecciona el grupo y verifica la fecha oficial de Día 1 y el corte que corresponde.',
@@ -71,7 +71,7 @@ export const guiaTemas = {
     casos: [
       { pregunta: 'El asesor avisó que faltará el Día 1 y se incorporará el Día 2', respuesta: 'Registra la falta del Día 1 que corresponda y comprueba el Día 2 si se presentó. Si asiste, marca A el Día 2. Si vuelve a faltar, verifica la regla de Baja Día 1 antes de confirmar el motivo.' },
       { pregunta: 'Asistió en el primer corte y faltó en el segundo', respuesta: 'Conserva el registro de cada corte. Si se confirma la baja en el tercer corte después de la falta del segundo, revisa si el portal habilita Baja Día 1 para ese caso.' },
-      { pregunta: 'RyS marcó Falta y Formación marcó Baja Día 1', respuesta: 'En el Reporte Día 1, estas marcas son compatibles para el mismo asesor confirmado como Baja Día 1. Si aparece otra diferencia, revisa en Por resolver quién debe atenderla.' },
+      { pregunta: 'RyS marcó Falta y Formación marcó Baja Día 1', respuesta: 'En el Reporte Día 1, estas marcas son compatibles para el mismo asesor confirmado como Baja Día 1. Si aparece otra diferencia, revisa el detalle de la persona en la conciliación del grupo.' },
       { pregunta: 'Falta una fecha anterior en la marcación del grupo', respuesta: 'Si el portal avisa de días pendientes, revisa qué ocurrió realmente en esas fechas y complétalos antes de cerrar la marcación.' },
     ],
   },
