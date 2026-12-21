@@ -14,7 +14,7 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
   const Icono = iconos[seleccion.tema]
   const media = `${import.meta.env.BASE_URL}guia/${seleccion.tema}`
 
-  const versionVideo = 'capturas-portal'
+  const versionVideo = seleccion.tema === 'marcacion' ? 'formacion' : 'capturas-portal'
 
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-base)] text-[var(--text-primary)]">

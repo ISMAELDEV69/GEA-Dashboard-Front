@@ -4,13 +4,14 @@ export const rolesGuia = [
 ]
 
 export const guiaRutas = {
-  reclutamiento: { label: 'Reclutamiento', temas: ['nominas', 'marcacion'] },
-  capacitacion: { label: 'Capacitación', temas: ['nominas', 'marcacion', 'regularizacion'] },
+  reclutamiento: { label: 'Reclutamiento', temas: ['nominas'] },
+  capacitacion: { label: 'Capacitación', temas: ['marcacion', 'regularizacion', 'nominas'] },
 }
 
 export function resolverGuiaInicial(rol, tema) {
   const rolesCapa = ['formador', 'supervisor_capacitacion', 'coordinador_capacitacion', 'jefe_capacitacion']
-  const ruta = tema === 'regularizacion' || rolesCapa.includes(rol) ? 'capacitacion' : 'reclutamiento'
+  const abrirCapacitacion = rolesCapa.includes(rol) || (rol === 'admin' && (tema === 'marcacion' || tema === 'regularizacion'))
+  const ruta = abrirCapacitacion ? 'capacitacion' : 'reclutamiento'
   const temas = guiaRutas[ruta].temas
   return { ruta, tema: temas.includes(tema) ? tema : temas[0] }
 }
@@ -33,7 +34,7 @@ export const guiaTemas = {
       capacitacion: [
         'Abre Nóminas y selecciona el período de inicio, la semana, el segmento, la campaña y el grupo de Capacidad.',
         'Pulsa Actualizar en la edición del grupo. Verifica la lista por documento y compárala con la entrega de Reclutamiento o Bolsa de Capa.',
-        'En Operación & Capa, consulta el estado de Día 1 y las observaciones. Registra la asistencia del formador en Marcación de Asistencia.',
+        'En Operación & Capa, consulta el estado de Día 1 y las observaciones. Como formador, registra la asistencia del grupo en Marcación de Asistencia.',
       ],
     },
     resultado: { comun: 'El postulante figura una sola vez en el corte esperado. Su documento, campaña, GPE, período y semana coinciden con el destino de la carga.' },
@@ -46,18 +47,12 @@ export const guiaTemas = {
   },
   marcacion: {
     titulo: 'Marcación de Día 1',
-    descripcion: 'Registra la presencia o falta de cada asesor en la fecha oficial de inicio.',
+    descripcion: 'El equipo de Formación registra la asistencia de cada asesor en la fecha y el corte que corresponde.',
     accesos: [
       { id: 'asistencia', label: 'Abrir Marcación' },
-      { id: 'nominas_completar', label: 'Abrir Nóminas' },
       { id: 'reportedia1', label: 'Abrir Reporte Día 1' },
     ],
     pasos: {
-      reclutamiento: [
-        'En Nóminas, selecciona el mismo período, semana, segmento, campaña y GPE que se usaron para adjudicar.',
-        'En Operación & Capa, registra ASISTIO o FALTA en la columna Día 1 y agrega una observación cuando corresponda.',
-        'Si tienes acceso al Reporte Día 1, abre el detalle del grupo y revisa la auditoría y conciliación de Día 1.',
-      ],
       capacitacion: [
         'Abre Marcación de Asistencia, selecciona el grupo y verifica la fecha oficial de Día 1 y el corte que corresponde.',
         'Busca al asesor por documento. Marca A si asistió, FI para falta injustificada o FJ para falta justificada, según lo ocurrido en ese corte.',
@@ -65,7 +60,6 @@ export const guiaTemas = {
       ],
     },
     resultado: {
-      reclutamiento: 'La marca de RyS aparece en Nóminas y puede compararse por persona con la marca de Formación.',
       capacitacion: 'La asistencia queda guardada con el documento, la fecha y el corte correctos. El Día 1 conserva lo que realmente ocurrió.',
     },
     casos: [
