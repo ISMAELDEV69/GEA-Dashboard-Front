@@ -7249,39 +7249,28 @@ export async function updateGrupoFormador(grupo_codigo, campana, formador_docume
       payload.formador_nombre = formador_nombre ? String(formador_nombre).trim() : null;
     }
 
-    let query = supabase
-      .from('capacidad_rys')
-      .update(payload)
-      .eq('codigo', grupo_codigo);
+    if (!campana || campana === 'Sin Campaña' || campana === 'Todas') {
+      throw new Error('Selecciona un grupo con campaña para asignar el formador.')
+    }
 
-    if (campana && campana !== 'Sin Campaña' && campana !== 'Todas') {
-      query = query.eq('campana', campana);
+    const actualizar = (campos) => supabase
+      .from('capacidad_rys')
+      .update(campos)
+      .eq('codigo', grupo_codigo)
+      .eq('campana', campana)
+      .select('codigo')
+      .maybeSingle()
+
+    let resultado = await actualizar(payload)
+    if (resultado.error && payload.formador_nombre !== undefined &&
+        ['PGRST204', '42703'].includes(resultado.error.code) &&
+        /formador_nombre/i.test(resultado.error.message || '')) {
+      delete payload.formador_nombre
+      resultado = await actualizar(payload)
     }
-      
-    const { error } = await query;
-      
-    if (error) {
-      // Fallback si la columna formador_nombre no existe físicamente en capacidad_rys
-      if (payload.formador_nombre !== undefined) {
-        delete payload.formador_nombre;
-        let fbQuery = supabase
-          .from('capacidad_rys')
-          .update(payload)
-          .eq('codigo', grupo_codigo);
-        if (campana && campana !== 'Sin Campaña' && campana !== 'Todas') {
-          fbQuery = fbQuery.eq('campana', campana);
-        }
-        const { error: fbError } = await fbQuery;
-        if (fbError) {
-          console.error('Error actualizando formador del grupo (fallback):', fbError);
-          throw fbError;
-        }
-      } else {
-        console.error('Error actualizando formador del grupo:', error);
-        throw error;
-      }
-    }
-    
+    if (resultado.error) throw resultado.error
+    if (!resultado.data) throw new Error('El grupo ya no está disponible o tu perfil no puede asignarlo.')
+
     // Invalidar cachés operativas
     invalidateCache('grupos_capacidad');
     invalidateCache('grupos_con_metas');

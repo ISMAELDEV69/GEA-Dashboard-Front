@@ -7,7 +7,9 @@ import {
 } from 'lucide-react'
 import { updateGrupoFormador, getEquipoFormacion } from '../lib/dataService'
 import { isSubgroupCode } from '../lib/flujoOperativo'
-import { inferSegmento } from '../lib/capacidadRysSync'
+import {
+  filtrarAsignacionFormadores, segmentoAsignacion, TODOS_LOS_PERIODOS
+} from '../lib/asignacionFormadorFiltros'
 import DividirGrupoModal from '../components/asignacion/DividirGrupoModal'
 import FormadorSearchSelect from '../components/asignacion/FormadorSearchSelect'
 
@@ -36,113 +38,33 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
     })
   }, [])
 
-  // Opciones de filtro
-  const periodos = useMemo(() => {
-    return [...new Set(grupos.map(g => g.periodo ? String(g.periodo).trim() : null).filter(Boolean))].sort()
-  }, [grupos])
+  const fechaHoy = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima' }).format(new Date())
+  const {
+    periodos, segmentos, campanas, semanas, segmentoActual, campanaActual, semanaActual, gruposFiltrados
+  } = useMemo(() => filtrarAsignacionFormadores(grupos, {
+    segmentoPerfil: supervisorSegmento,
+    periodo: selectedPeriodo,
+    segmento: selectedSegmento,
+    campana: selectedCampana,
+    semana: selectedSemana,
+    fechaHoy
+  }), [grupos, supervisorSegmento, selectedPeriodo, selectedSegmento, selectedCampana, selectedSemana, fechaHoy])
 
-  const segmentos = useMemo(() => {
-    if (supervisorSegmento) return [supervisorSegmento]
-    let filtered = grupos.filter(g => g.periodo)
-    if (selectedPeriodo) filtered = filtered.filter(g => String(g.periodo).trim() === String(selectedPeriodo).trim())
-    return [...new Set(filtered.map(g => g.segmento ? String(g.segmento).trim() : null).filter(Boolean))].sort()
-  }, [grupos, selectedPeriodo, supervisorSegmento])
-
-  const campanas = useMemo(() => {
-    let filtered = grupos.filter(g => g.periodo)
-    if (supervisorSegmento) {
-      filtered = filtered.filter(g => {
-        const s = String(g.segmento || inferSegmento(g.campana) || '').trim().toUpperCase()
-        return s === supervisorSegmento
-      })
-    }
-    if (selectedPeriodo) filtered = filtered.filter(g => String(g.periodo).trim() === String(selectedPeriodo).trim())
-    if (selectedSegmento && !supervisorSegmento) filtered = filtered.filter(g => String(g.segmento).trim() === String(selectedSegmento).trim())
-    return [...new Set(filtered.map(g => g.campana ? String(g.campana).trim() : null).filter(Boolean))].sort()
-  }, [grupos, selectedPeriodo, selectedSegmento, supervisorSegmento])
-
-  const semanas = useMemo(() => {
-    let filtered = grupos.filter(g => g.periodo)
-    if (supervisorSegmento) {
-      filtered = filtered.filter(g => {
-        const s = String(g.segmento || inferSegmento(g.campana) || '').trim().toUpperCase()
-        return s === supervisorSegmento
-      })
-    }
-    if (selectedPeriodo) filtered = filtered.filter(g => String(g.periodo).trim() === String(selectedPeriodo).trim())
-    if (selectedSegmento && !supervisorSegmento) filtered = filtered.filter(g => String(g.segmento).trim() === String(selectedSegmento).trim())
-    if (selectedCampana) filtered = filtered.filter(g => String(g.campana).trim() === String(selectedCampana).trim())
-    return [...new Set(filtered.map(g => {
-      const s = g.semana_label || (g.semana_trabajo ? `SEM ${g.semana_trabajo}` : (g.semana ? `SEM ${g.semana}` : ''))
-      if (!s) return null
-      const clean = String(s).trim().toUpperCase()
-      const num = clean.replace(/\D/g, '')
-      return num ? `SEM ${num}` : clean
-    }).filter(Boolean))].sort((a, b) => {
-      const numA = parseInt(String(a).replace(/\D/g, '')) || 0
-      const numB = parseInt(String(b).replace(/\D/g, '')) || 0
-      return numA - numB
-    })
-  }, [grupos, selectedPeriodo, selectedSegmento, selectedCampana, supervisorSegmento])
-
-  // Filtrar grupos para la tabla
   const filteredGrupos = useMemo(() => {
-    let res = [...grupos]
-
-    // Restricción estricta de segmento para supervisor_capacitacion
-    if (supervisorSegmento) {
-      res = res.filter(g => {
-        const gSeg = String(g.segmento || inferSegmento(g.campana) || '').trim().toUpperCase()
-        return gSeg === supervisorSegmento
-      })
+    const q = searchTerm.trim().toLowerCase()
+    const unique = new Map()
+    for (const grupo of gruposFiltrados) {
+      if (filterStatus === 'ASSIGNED' && !grupo.formador_documento) continue
+      if (filterStatus === 'UNASSIGNED' && grupo.formador_documento) continue
+      if (q && ![grupo.codigo, grupo.campana, grupo.formador_nombre, grupo.modalidad]
+        .some(value => String(value || '').toLowerCase().includes(q))) continue
+      const key = `${grupo.codigo}|${grupo.campana}`
+      if (!unique.has(key)) unique.set(key, grupo)
     }
-    
-    if (selectedPeriodo) res = res.filter(g => String(g.periodo).trim() === String(selectedPeriodo).trim())
-    if (selectedSegmento && !supervisorSegmento) res = res.filter(g => String(g.segmento).trim() === String(selectedSegmento).trim())
-    if (selectedCampana) res = res.filter(g => String(g.campana).trim() === String(selectedCampana).trim())
-    if (selectedSemana) res = res.filter(g => {
-      const s = g.semana_label || (g.semana_trabajo ? `SEM ${g.semana_trabajo}` : (g.semana ? `SEM ${g.semana}` : ''))
-      const numA = parseInt(String(s || '').replace(/\D/g, ''), 10)
-      const numB = parseInt(String(selectedSemana).replace(/\D/g, ''), 10)
-      if (!isNaN(numA) && !isNaN(numB)) return numA === numB
-      return String(s || '').trim().toUpperCase() === String(selectedSemana).trim().toUpperCase()
-    })
-    
-    if (filterStatus === 'ASSIGNED') {
-      res = res.filter(g => g.formador_documento)
-    } else if (filterStatus === 'UNASSIGNED') {
-      res = res.filter(g => !g.formador_documento)
-    }
-
-    if (searchTerm) {
-      const q = searchTerm.toLowerCase()
-      res = res.filter(g => 
-        (g.codigo && g.codigo.toLowerCase().includes(q)) ||
-        (g.campana && g.campana.toLowerCase().includes(q)) ||
-        (g.formador_nombre && g.formador_nombre.toLowerCase().includes(q)) ||
-        (g.modalidad && g.modalidad.toLowerCase().includes(q))
-      )
-    }
-
-    res.sort((a, b) => {
-      const pA = a.periodo || ''
-      const pB = b.periodo || ''
-      if (pA !== pB) return pB.localeCompare(pA)
-      return (a.codigo || '').localeCompare(b.codigo || '')
-    })
-
-    const unique = []
-    const seen = new Set()
-    for (const g of res) {
-      const key = `${g.codigo}|${g.campana}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        unique.push(g)
-      }
-    }
-    
-    return unique
-  }, [grupos, selectedPeriodo, selectedSegmento, selectedCampana, selectedSemana, filterStatus, searchTerm, supervisorSegmento])
+    return [...unique.values()].sort((a, b) =>
+      String(b.periodo || '').localeCompare(String(a.periodo || '')) ||
+      String(a.codigo || '').localeCompare(String(b.codigo || '')))
+  }, [gruposFiltrados, searchTerm, filterStatus])
 
   const formadoresActivos = useMemo(() => {
     const map = new Map()
@@ -184,8 +106,8 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
     return allList
   }, [equipoFormacionData, formadores])
 
-  const totalGrupos = grupos.length
-  const totalConFormador = useMemo(() => grupos.filter(g => g.formador_documento).length, [grupos])
+  const totalGrupos = gruposFiltrados.length
+  const totalConFormador = gruposFiltrados.filter(g => g.formador_documento).length
   const totalSinFormador = totalGrupos - totalConFormador
   const pctAsignados = totalGrupos > 0 ? Math.round((totalConFormador / totalGrupos) * 100) : 0
 
@@ -206,7 +128,8 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
       setSavingRow(rowKey)
       const formadorObj = formadoresActivos.find(f => String(f.documento).trim() === String(formador_documento || '').trim())
       const formadorNombre = formadorObj?.nombres_completos || formadorObj?.nombre_completo || ''
-      await updateGrupoFormador(grupo_codigo, campana, formador_documento || null, formadorNombre)
+      const guardado = await updateGrupoFormador(grupo_codigo, campana, formador_documento || null, formadorNombre)
+      if (!guardado) throw new Error('No se pudo guardar la asignación.')
       
       setSuccessRow(rowKey)
       setTimeout(() => setSuccessRow(null), 2000)
@@ -215,7 +138,7 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
         onRefresh()
       }
     } catch (err) {
-      alert("Error al asignar el formador")
+      alert(err?.message || 'Error al asignar el formador.')
     } finally {
       setSavingRow(null)
     }
@@ -231,7 +154,7 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
   }
 
   const hasActiveFilters = Boolean(
-    searchTerm || selectedPeriodo || selectedSegmento || selectedCampana || selectedSemana || filterStatus !== 'ALL'
+    searchTerm || selectedPeriodo || segmentoActual || campanaActual || semanaActual || filterStatus !== 'ALL'
   )
 
   return (
@@ -291,16 +214,19 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
           {/* Periodo */}
           <select
             value={selectedPeriodo}
-            onChange={e => setSelectedPeriodo(e.target.value)}
+            aria-label="Período"
+            onChange={e => { setSelectedPeriodo(e.target.value); setSelectedSegmento(''); setSelectedCampana(''); setSelectedSemana('') }}
             className="px-2 py-1 rounded-lg border text-xs bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] outline-none focus:border-blue-500 cursor-pointer max-w-[130px]"
           >
-            <option value="" className="bg-[var(--bg-surface)] text-[var(--text-primary)]">Periodo: Todos</option>
+            <option value="" className="bg-[var(--bg-surface)] text-[var(--text-primary)]">Actuales y próximos</option>
+            <option value={TODOS_LOS_PERIODOS}>Todos los períodos</option>
             {periodos.map(p => <option key={p} value={p} className="bg-[var(--bg-surface)] text-[var(--text-primary)]">{p}</option>)}
           </select>
 
           {/* Semana */}
           <select
-            value={selectedSemana}
+            value={semanaActual}
+            aria-label="Semana"
             onChange={e => setSelectedSemana(e.target.value)}
             className="px-2 py-1 rounded-lg border text-xs bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] outline-none focus:border-blue-500 cursor-pointer max-w-[125px]"
           >
@@ -310,8 +236,9 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
 
           {/* Segmento */}
           <select
-            value={selectedSegmento}
-            onChange={e => setSelectedSegmento(e.target.value)}
+            value={segmentoActual}
+            aria-label="Segmento"
+            onChange={e => { setSelectedSegmento(e.target.value); setSelectedCampana(''); setSelectedSemana('') }}
             className="px-2 py-1 rounded-lg border text-xs bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] outline-none focus:border-blue-500 cursor-pointer max-w-[135px]"
           >
             <option value="" className="bg-[var(--bg-surface)] text-[var(--text-primary)]">Segmento: Todos</option>
@@ -320,8 +247,9 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
 
           {/* Campaña */}
           <select
-            value={selectedCampana}
-            onChange={e => setSelectedCampana(e.target.value)}
+            value={campanaActual}
+            aria-label="Campaña"
+            onChange={e => { setSelectedCampana(e.target.value); setSelectedSemana('') }}
             className="px-2 py-1 rounded-lg border text-xs bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] outline-none focus:border-blue-500 cursor-pointer max-w-[140px]"
           >
             <option value="" className="bg-[var(--bg-surface)] text-[var(--text-primary)]">Campaña: Todas</option>
@@ -420,26 +348,26 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
           </span>
           {selectedPeriodo && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/30 text-[10px] font-bold">
-              Periodo: {selectedPeriodo}
-              <button onClick={() => setSelectedPeriodo('')} className="hover:text-white cursor-pointer"><X size={10} /></button>
+              Periodo: {selectedPeriodo === TODOS_LOS_PERIODOS ? 'Todos' : selectedPeriodo}
+              <button onClick={() => { setSelectedPeriodo(''); setSelectedSegmento(''); setSelectedCampana(''); setSelectedSemana('') }} className="hover:text-white cursor-pointer"><X size={10} /></button>
             </span>
           )}
-          {selectedSemana && (
+          {semanaActual && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/30 text-[10px] font-bold">
-              Semana: {selectedSemana}
+              Semana: {semanaActual}
               <button onClick={() => setSelectedSemana('')} className="hover:text-white cursor-pointer"><X size={10} /></button>
             </span>
           )}
-          {selectedSegmento && (
+          {segmentoActual && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-400 border border-teal-500/30 text-[10px] font-bold">
-              Segmento: {selectedSegmento}
-              <button onClick={() => setSelectedSegmento('')} className="hover:text-white cursor-pointer"><X size={10} /></button>
+              Segmento: {segmentoActual}
+              <button onClick={() => { setSelectedSegmento(''); setSelectedCampana(''); setSelectedSemana('') }} className="hover:text-white cursor-pointer"><X size={10} /></button>
             </span>
           )}
-          {selectedCampana && (
+          {campanaActual && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 text-[10px] font-bold">
-              Campaña: {selectedCampana}
-              <button onClick={() => setSelectedCampana('')} className="hover:text-white cursor-pointer"><X size={10} /></button>
+              Campaña: {campanaActual}
+              <button onClick={() => { setSelectedCampana(''); setSelectedSemana('') }} className="hover:text-white cursor-pointer"><X size={10} /></button>
             </span>
           )}
           {filterStatus !== 'ALL' && (
@@ -595,7 +523,7 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
                           value={g.formador_documento || ''}
                           onChange={(doc) => handleAssign(g.codigo, g.campana, doc)}
                           formadoresActivos={formadoresActivos}
-                          targetSegmento={(supervisorSegmento || g.segmento || inferSegmento(g.campana) || '').trim().toUpperCase()}
+                          targetSegmento={segmentoAsignacion(g)}
                           disabled={isSaving}
                           isSuccess={isSuccess}
                         />
