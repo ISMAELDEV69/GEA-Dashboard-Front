@@ -20,16 +20,17 @@ const campanaDe = (grupo) => {
 
 export function segmentoAsignacion(grupo) {
   const segmento = normalizar(grupo.segmento)
-  if (segmento === 'CLARO PERU FIJA' && campanaDe(grupo) === CAMPANA_HFC) return 'CLARO PERU'
-  return segmento || normalizar(grupo.campana && inferSegmento(grupo.campana))
+  if (segmento) return segmento
+  const campana = campanaDe(grupo)
+  if (campana === CAMPANA_HFC || campana === 'RETENCIONES FIJA INBOUND') return 'CLARO PERU FIJA'
+  return normalizar(campana && inferSegmento(campana))
 }
 
 export function filtrarAsignacionFormadores(grupos, {
-  segmentoPerfil, periodo, segmento, campana, semana, fechaHoy
+  segmentoPerfil, segmentosAdicionales = [], periodo, segmento, campana, semana, fechaHoy
 }) {
-  const alcance = normalizar(segmentoPerfil)
-  const visibles = alcance ? grupos.filter(grupo =>
-    normalizar(grupo.segmento) === alcance || segmentoAsignacion(grupo) === alcance) : grupos
+  const alcance = new Set([segmentoPerfil, ...segmentosAdicionales].map(normalizar).filter(Boolean))
+  const visibles = alcance.size ? grupos.filter(grupo => alcance.has(segmentoAsignacion(grupo))) : grupos
   const periodos = [...new Set(visibles.map(periodoDe).filter(Boolean))].sort().reverse()
   const periodoHoy = fechaHoy.slice(0, 7).replace('-', '')
   const hoy = fechaHoy.slice(0, 10)

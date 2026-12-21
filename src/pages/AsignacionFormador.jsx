@@ -6,6 +6,7 @@ import {
   Shield
 } from 'lucide-react'
 import { updateGrupoFormador, getEquipoFormacion } from '../lib/dataService'
+import { supabase } from '../lib/supabase'
 import { isSubgroupCode } from '../lib/flujoOperativo'
 import {
   filtrarAsignacionFormadores, segmentoAsignacion, TODOS_LOS_PERIODOS
@@ -14,6 +15,7 @@ import DividirGrupoModal from '../components/asignacion/DividirGrupoModal'
 import FormadorSearchSelect from '../components/asignacion/FormadorSearchSelect'
 
 const PAGE_SIZE = 40
+const SIN_SEGMENTOS_ADICIONALES = []
 
 export default function AsignacionFormador({ grupos = [], formadores = [], userProfile = null, onRefresh }) {
   const [searchTerm, setSearchTerm] = useState('')
@@ -28,9 +30,31 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
   const [successRow, setSuccessRow] = useState(null)
   const [equipoFormacionData, setEquipoFormacionData] = useState([])
   const [selectedGrupoForSplit, setSelectedGrupoForSplit] = useState(null)
+  const [accesoAdicional, setAccesoAdicional] = useState(null)
 
   const isSupervisor = userProfile?.rol === 'supervisor_capacitacion' || userProfile?.rol === 'coordinador_capacitacion'
   const supervisorSegmento = isSupervisor && userProfile?.segmento ? String(userProfile.segmento).trim().toUpperCase() : null
+  const perfilId = isSupervisor ? userProfile?.id : null
+  const segmentosAdicionales = accesoAdicional?.perfilId === perfilId && accesoAdicional
+    ? accesoAdicional.segmentos
+    : SIN_SEGMENTOS_ADICIONALES
+  const segmentosPerfil = [...new Set([supervisorSegmento, ...segmentosAdicionales].filter(Boolean))]
+
+  useEffect(() => {
+    if (!perfilId || !supabase) return
+    let activo = true
+    async function cargarAcceso() {
+      const { data, error } = await supabase.from('segmentos_adicionales_asignar_formador')
+        .select('segmento').eq('perfil_id', perfilId)
+      if (!activo) return
+      if (error && !['PGRST205', '42P01'].includes(error.code)) {
+        console.warn('No se pudo cargar el alcance adicional de Asignar Formador:', error)
+      }
+      setAccesoAdicional({ perfilId, segmentos: (data || []).map(fila => fila.segmento) })
+    }
+    cargarAcceso()
+    return () => { activo = false }
+  }, [perfilId])
 
   useEffect(() => {
     getEquipoFormacion().then(data => {
@@ -43,12 +67,13 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
     periodos, segmentos, campanas, semanas, segmentoActual, campanaActual, semanaActual, gruposFiltrados
   } = useMemo(() => filtrarAsignacionFormadores(grupos, {
     segmentoPerfil: supervisorSegmento,
+    segmentosAdicionales,
     periodo: selectedPeriodo,
     segmento: selectedSegmento,
     campana: selectedCampana,
     semana: selectedSemana,
     fechaHoy
-  }), [grupos, supervisorSegmento, selectedPeriodo, selectedSegmento, selectedCampana, selectedSemana, fechaHoy])
+  }), [grupos, supervisorSegmento, segmentosAdicionales, selectedPeriodo, selectedSegmento, selectedCampana, selectedSemana, fechaHoy])
 
   const filteredGrupos = useMemo(() => {
     const q = searchTerm.trim().toLowerCase()
@@ -176,15 +201,15 @@ export default function AsignacionFormador({ grupos = [], formadores = [], userP
               <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/30">
                 {filteredGrupos.length} grupos
               </span>
-              {supervisorSegmento && (
+              {segmentosPerfil.length > 0 && (
                 <span className="text-[9.5px] font-black px-2.5 py-0.5 rounded-full bg-teal-500/10 text-teal-300 border border-teal-500/30 flex items-center gap-1">
                   <Shield size={11} className="text-teal-400" />
-                  SEGMENTO: {supervisorSegmento}
+                  {segmentosPerfil.join(' · ')}
                 </span>
               )}
             </div>
             <p className="text-[10.5px] text-[var(--text-muted)]">
-              {supervisorSegmento ? `Gestión y asignación de formadores para el segmento ${supervisorSegmento}` : 'Distribución ejecutiva de capacitadores por cohorte y fechas de pase a operación'}
+              Distribución de formadores por grupo y fecha de ingreso a Operaciones
             </p>
           </div>
         </div>
