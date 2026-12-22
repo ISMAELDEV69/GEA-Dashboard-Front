@@ -16,6 +16,8 @@ import AppHeader from './components/layout/AppHeader'
 import CommandPalette from './components/layout/CommandPalette'
 import KeepAliveView from './components/KeepAliveView'
 import ViewLoadingSkeleton from './components/ui/ViewLoadingSkeleton'
+import useNavidad from './hooks/useNavidad'
+import { LucesNavidad } from './components/navidad/Navidad'
 import GlobalTaskBar from './components/GlobalTaskBar'
 import { BackgroundTasksProvider } from './context/BackgroundTasksContext'
 import OreoExecutiveModal from './components/dashboard/OreoExecutiveModal'
@@ -121,6 +123,7 @@ export const ALL_NAV = [
 ]
 
 export default function App() {
+  const navidad = useNavidad()
   // ── Tema y Densidad Visual ───────────────────────────────────────────────────
   const [theme, setTheme] = useState(() => localStorage.getItem('gea-theme') || 'dark')
 
@@ -661,10 +664,12 @@ export default function App() {
       <ToastProvider>
         <BackgroundTasksProvider onSyncComplete={loadAllData}>
           <TooltipProvider delayDuration={150}>
+            <LucesNavidad navidad={navidad} />
             {activeView === 'portal' ? (
               <Suspense fallback={<ViewLoadingSkeleton />}>
                 <HomeSelector
                   userProfile={effectiveProfile}
+                  navidad={navidad}
                   csatUrl="https://encuesta-de-satisfaccion-eight.vercel.app/"
                   onSelectWorkforce={(targetView) => handleNavigate(targetView || 'scorecard_individual')}
                   onNavigateNav={(targetView) => handleNavigate(targetView)}
@@ -678,6 +683,7 @@ export default function App() {
               {/* Sidebar Inteligente */}
               <AppSidebar
                 activeView={activeView}
+                navidad={navidad}
                 setActiveView={handleNavigate}
                 navItems={navItems}
                 userProfile={effectiveProfile}
@@ -689,6 +695,7 @@ export default function App() {
               <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
                 <AppHeader
                   activeView={activeView}
+                  navidad={navidad}
                   theme={theme}
                   setTheme={setTheme}
                   onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}

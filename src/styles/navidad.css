@@ -1,0 +1,212 @@
+.gea-navidad-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-normal, #cdd5e1);
+  border-radius: 10px;
+  color: var(--text-secondary, #334155);
+  background: var(--bg-elevated, #f1f5f9);
+  cursor: pointer;
+}
+
+.gea-navidad-toggle[aria-pressed='true'] { color: #226043; border-color: #b2c7aa; background: #e9f3e7; }
+[data-theme='dark'] .gea-navidad-toggle[aria-pressed='true'] { color: #f4d492; border-color: #6d5935; background: #28251e; }
+.gea-navidad-toggle:hover { border-color: currentColor; }
+.gea-navidad-toggle:focus-visible { outline: 2px solid #1385b7; outline-offset: 2px; }
+
+.gea-navidad-luces {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 15px;
+  z-index: 40;
+  pointer-events: none;
+  display: flex;
+}
+
+.gea-navidad-luces > span {
+  flex: 1;
+  display: grid;
+  justify-items: center;
+  border-top: 1px solid #937853;
+  color: #aa7008;
+}
+
+.gea-navidad-luces i {
+  width: 5px;
+  height: 9px;
+  border-radius: 2px 2px 70% 70%;
+  background: currentColor;
+  border-top: 2px solid #655638;
+  box-shadow: 0 1px 8px currentColor;
+  animation: gea-navidad-luz 3.8s ease-in-out calc(var(--orden) * -.29s) infinite alternate;
+}
+
+.gea-navidad-luces span:nth-child(4n + 2) { color: #327c5e; }
+.gea-navidad-luces span:nth-child(4n + 3) { color: #ac4d56; }
+.gea-navidad-luces span:nth-child(4n) { color: #447c9f; }
+[data-theme='dark'] .gea-navidad-luces span { color: #ffd58b; }
+[data-theme='dark'] .gea-navidad-luces span:nth-child(4n + 2) { color: #85d8a7; }
+[data-theme='dark'] .gea-navidad-luces span:nth-child(4n + 3) { color: #ff8c90; }
+[data-theme='dark'] .gea-navidad-luces span:nth-child(4n) { color: #8dd7fa; }
+@keyframes gea-navidad-luz { from { opacity: .58; } to { opacity: 1; } }
+
+.gea-navidad-entrada {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 9px;
+  min-width: 0;
+  height: 43px;
+  margin-right: 7px;
+  padding: 0 9px 0 6px;
+  border: 1px solid #b4c6b4;
+  border-radius: 12px;
+  background: linear-gradient(110deg, #e4f1e9, #f9f5e9);
+  color: #1a513e;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.gea-navidad-entrada:hover, .gea-navidad-entrada:focus-visible { border-color: currentColor; }
+.gea-navidad-entrada:focus-visible { outline: 2px solid #1385b7; outline-offset: 1px; }
+[data-theme='dark'] .gea-navidad-entrada { background: linear-gradient(110deg, #153039, #182b32); color: #ffe5ae; border-color: #5b745b; }
+[data-theme='dark'] .gea-navidad-entrada:hover, [data-theme='dark'] .gea-navidad-entrada:focus-visible { border-color: #edca85; }
+.gea-navidad-entrada-texto { min-width: 0; white-space: nowrap; font: 700 16px/1.2 Georgia, serif; letter-spacing: -.014em; }
+.gea-navidad-entrada-compacta { flex: 0 0 28px; justify-content: center; height: 38px; margin: 0; padding: 0; }
+.gea-navidad-arbol-lateral { display: block; width: 38px; height: 38px; flex: 0 0 38px; pointer-events: none; }
+.gea-navidad-entrada-compacta .gea-navidad-arbol-lateral { width: 25px; height: 25px; flex-basis: 25px; }
+.gea-navidad-arbol-brillo { animation: gea-navidad-luz 3.4s ease-in-out infinite alternate; }
+.gea-navidad-arbol-brillo:nth-child(2) { animation-delay: -1.8s; }
+.gea-navidad-arbol-brillo:nth-child(3) { animation-delay: -.7s; }
+.gea-navidad-arbol-balanceo {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: gea-navidad-balanceo 3.8s ease-in-out infinite alternate;
+}
+.gea-navidad-arbol-balanceo:nth-child(2) { animation-delay: -1.4s; }
+.gea-navidad-arbol-balanceo:nth-child(3) { animation-delay: -2.7s; }
+@keyframes gea-navidad-balanceo { from { transform: rotate(-8deg); } to { transform: rotate(8deg); } }
+
+.gea-navidad-banner {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-height: 245px;
+  overflow: hidden;
+  margin-bottom: 28px;
+  border: 1px solid #6b664c;
+  border-radius: 22px;
+  background: radial-gradient(ellipse at 76% 82%, #16453e 1%, transparent 52%), linear-gradient(117deg, #101e33 12%, #142e3e 66%, #101e33);
+  box-shadow: 0 12px 28px #11243a20;
+}
+
+.gea-navidad-escena, .gea-navidad-nieve {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.gea-navidad-escena { z-index: -1; }
+.gea-navidad-nieve { mask-image: linear-gradient(90deg, #0004, #000 62%); }
+.gea-navidad-nieve i {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  color: #c9e7ff;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+  opacity: .7;
+  animation: gea-navidad-nevar var(--duracion) linear var(--retraso) infinite;
+}
+
+.gea-navidad-nieve i:nth-child(3n) { width: 5px; height: 5px; color: #ffe0a2; }
+@keyframes gea-navidad-nevar {
+  0% { transform: translate(0,-24px); opacity: 0; }
+  27%, 65% { opacity: .8; }
+  100% { transform: translate(24px,47px); opacity: 0; }
+}
+
+.gea-navidad-arbol { position: absolute; width: clamp(225px, 30vw, 338px); height: 224px; right: 7%; bottom: 9px; }
+.gea-navidad-arbol-silueta {
+  position: absolute;
+  inset: 16% 24% 10%;
+  clip-path: polygon(50% 0%, 71% 35%, 65% 35%, 85% 61%, 76% 61%, 100% 92%, 57% 100%, 43% 100%, 0% 92%, 24% 61%, 15% 61%, 35% 35%, 29% 35%);
+  background: repeating-linear-gradient(155deg, transparent 0 28px, #d4f1ab33 30px 32px, transparent 33px 43px), linear-gradient(112deg, #295a49 7%, #439477 48%, #22594d 49%, #0d3738 96%);
+}
+.gea-navidad-arbol-pie { position: absolute; bottom: 5%; left: 46%; width: 8%; height: 12%; border-radius: 2px; background: linear-gradient(90deg, #9b7044, #d1a97a, #714c34); z-index: -1; }
+.gea-navidad-orbita { position: absolute; inset: 15% 1% 6%; border: 1px solid #e1bd7680; border-right-color: transparent; border-bottom-color: #e1bd76c2; border-radius: 50%; transform: rotate(-20deg); box-shadow: 0 10px 36px #e9b65d17; }
+.gea-navidad-orbita::before, .gea-navidad-orbita::after { content: ''; position: absolute; width: 5px; height: 5px; border-radius: 50%; background: #ffe2a1; box-shadow: 0 0 13px #f7d280; }
+.gea-navidad-orbita::before { top: 19%; left: 10%; }
+.gea-navidad-orbita::after { bottom: 2%; right: 35%; }
+.gea-navidad-estrella { position: absolute; width: 32px; height: 32px; top: 4%; left: calc(50% - 16px); background: #ffda84; clip-path: polygon(50% 0, 60% 39%, 100% 50%, 61% 59%, 50% 100%, 40% 61%, 0 50%, 39% 39%); animation: gea-navidad-luz 3s ease-in-out infinite alternate; }
+.gea-navidad-adorno { position: absolute; left: var(--x); top: var(--y); width: 7px; height: 7px; border-radius: 50%; color: #f8d788; background: currentColor; box-shadow: 0 0 13px currentColor; animation: gea-navidad-luz 2.6s ease-in-out calc(var(--orden) * -.32s) infinite alternate; }
+.gea-navidad-adorno:nth-of-type(3n) { color: #f2a294; }
+
+.gea-navidad-contenido { padding: 24px clamp(22px, 4.5vw, 62px) 19px; }
+.gea-navidad-contenido h2 {
+  color: #ffedc9;
+  font: 500 clamp(2.25rem, 4.4vw, 3.85rem)/.99 Georgia, serif;
+  letter-spacing: -.037em;
+  margin: 0;
+  text-wrap: balance;
+  text-shadow: 0 2px 15px #0006;
+}
+
+.gea-navidad-saludo { display: flex; align-items: center; min-height: 48px; margin-top: 12px; }
+.gea-navidad-geito {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 100px;
+  padding: 3px 13px 3px 4px;
+  border: 1px solid #f4cf8f75;
+  background: #112940;
+  color: #ffedcd;
+  font-size: .8rem;
+  animation: gea-navidad-saludo .38s ease-out both;
+}
+
+.gea-navidad-geito-retrato { position: relative; width: 30px; height: 30px; flex: 0 0 30px; }
+.gea-navidad-geito-cara { display: block; height: 100%; overflow: hidden; border-radius: 50%; background: #315061; }
+.gea-navidad-geito-cara img { display: block; width: 30px; height: 45px; max-width: none; }
+.gea-navidad-gorro {
+  position: absolute;
+  width: 17px;
+  height: 10px;
+  left: 9px;
+  top: -3px;
+  border-radius: 80% 55% 12% 12%;
+  border-bottom: 3px solid #fff3dc;
+  background: #bb3838;
+  transform: rotate(10deg);
+}
+.gea-navidad-gorro::after { content: ''; position: absolute; right: -1px; top: -2px; width: 5px; height: 5px; border-radius: 50%; background: #fff3dc; }
+@keyframes gea-navidad-saludo { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+
+@media (max-width: 640px) {
+  .gea-navidad-banner { min-height: 208px; border-radius: 17px; margin-bottom: 22px; }
+  .gea-navidad-arbol { right: -21px; bottom: -15px; transform: scale(.73); transform-origin: right bottom; opacity: .76; }
+  .gea-navidad-contenido h2 { max-width: 12ch; }
+  .gea-navidad-luces span:nth-child(n + 22) { display: none; }
+}
+
+@media (max-width: 520px) {
+  .gea-navidad-header:has(.gea-navidad-toggle) .gea-navidad-resumen { justify-content: center; width: 32px; height: 32px; padding: 0; }
+  .gea-navidad-header:has(.gea-navidad-toggle) .gea-navidad-resumen-texto { display: none; }
+}
+
+@media (max-width: 400px) {
+  .gea-navidad-header:has(.gea-navidad-toggle) .avatar-chip-pill { justify-content: center; width: 32px; height: 32px; padding: 0; }
+  .gea-navidad-header:has(.gea-navidad-toggle) .avatar-chip-pill span { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gea-navidad-luces i, .gea-navidad-geito, .gea-navidad-nieve i, .gea-navidad-estrella, .gea-navidad-adorno, .gea-navidad-arbol-brillo, .gea-navidad-arbol-balanceo { animation: none; }
+}

@@ -30,6 +30,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { Badge } from '../ui/badge'
 import GeaLogo, { SidebarEyes } from '../GeaLogo'
 import FlappyPenguinGame from '../penguin/FlappyPenguinGame'
+import { AdornoNavidad } from '../navidad/Navidad'
 
 
 // Estructura de navegación agrupada semánticamente
@@ -86,6 +87,7 @@ export const NAV_SECTIONS = [
 ]
 
 function AppSidebar({
+  navidad,
   activeView,
   setActiveView,
   navItems = [],
@@ -140,15 +142,29 @@ function AppSidebar({
       {/* ─────────────────────────────────────────────────────────────
           1. HEADER FIJO: LOGO GEA + TOGGLE BUTTON (h-14 = 56px exactos)
           ───────────────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between h-14 px-3.5 border-b border-[var(--border-subtle)] shrink-0">
-        <div 
-          className="cursor-pointer transition-transform hover:scale-105" 
-          onClick={() => setActiveView && setActiveView('portal')}
-          title="Volver al Selector de Módulos (Inicio)"
-        >
-          {/* 🎧 Headset Call Center LIVE & Operaciones */}
-          <SidebarEyes collapsed={collapsed} onDoubleClick={() => setIsFlappyOpen(true)} />
-        </div>
+      <div className={`flex items-center justify-between h-14 border-b border-[var(--border-subtle)] shrink-0 ${collapsed && navidad?.activa ? 'px-1' : 'px-3.5'}`}>
+        {navidad?.activa ? (
+          <button
+            type="button"
+            className={`gea-navidad-entrada${collapsed ? ' gea-navidad-entrada-compacta' : ''}`}
+            aria-label={collapsed ? '¡Feliz Navidad!' : undefined}
+            onDoubleClick={() => setIsFlappyOpen(true)}
+            onClick={event => {
+              if (event.detail === 0) setIsFlappyOpen(true)
+            }}
+          >
+            <AdornoNavidad />
+            {!collapsed && <span className="gea-navidad-entrada-texto">¡Feliz Navidad!</span>}
+          </button>
+        ) : (
+          <div
+            className="cursor-pointer transition-transform hover:scale-105"
+            onClick={() => setActiveView && setActiveView('portal')}
+            title="Volver al Selector de Módulos (Inicio)"
+          >
+            <SidebarEyes collapsed={collapsed} onDoubleClick={() => setIsFlappyOpen(true)} />
+          </div>
+        )}
 
         {/* Toggle Collapse Button */}
         <button
@@ -160,7 +176,6 @@ function AppSidebar({
         </button>
       </div>
 
-      {/* Mini-juego Flappy (se abre al doble clic en los ojos) */}
       <FlappyPenguinGame
         isOpen={isFlappyOpen}
         onClose={() => setIsFlappyOpen(false)}

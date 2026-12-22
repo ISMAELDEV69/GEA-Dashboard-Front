@@ -36,6 +36,7 @@ import { fetchNotificacionesBajasOjt, marcarNotificacionesBajasOjtLeidas } from 
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { Badge } from '../ui/badge'
 import GeaLogo from '../GeaLogo'
+import { ControlNavidad } from '../navidad/Navidad'
 import DetalleBajaOjt from './DetalleBajaOjt'
 
 
@@ -101,6 +102,7 @@ const ACCIONES_DESCUENTOS = {
 
 export default function AppHeader({
   activeView,
+  navidad,
   theme,
   setTheme,
   onOpenCommandPalette,
@@ -322,7 +324,7 @@ export default function AppHeader({
 
 
   return (
-    <header className="h-14 bg-[var(--bg-surface)] border-b border-[var(--border-normal)] px-4 flex items-center justify-between shrink-0 z-20">
+    <header className="gea-navidad-header h-14 bg-[var(--bg-surface)] border-b border-[var(--border-normal)] px-4 flex items-center justify-between shrink-0 z-20">
       {detalleOjt && <DetalleBajaOjt alerta={detalleOjt} onClose={() => {
         setDetalleOjtId(null)
         bellRef.current?.focus()
@@ -376,6 +378,7 @@ export default function AppHeader({
           3. ACCIONES: RESUMEN OREO + VISTA ROLES + TEMA + REFRESH + PERFIL
           ───────────────────────────────────────────────────────────── */}
       <div className="flex items-center gap-2">
+        <ControlNavidad navidad={navidad} />
         
         {/* Identificación de Usuario y Rol (Estilo GEA ATC) */}
         {userProfile && (

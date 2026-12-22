@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react'
 import { GeaModernDeltaEmblem } from './GeaLogo'
+import { BienvenidaNavidad, ControlNavidad } from './navidad/Navidad'
 import '../styles/homeSelector.css'
 
 /**
@@ -170,6 +171,7 @@ function VisionGlassCard({
 
 export default function HomeSelector({
   userProfile,
+  navidad,
   onSelectWorkforce,
   ojtUrl = 'https://control-ojt.vercel.app/',
   csatUrl = 'https://encuesta-de-satisfaccion-eight.vercel.app/',
@@ -265,7 +267,7 @@ export default function HomeSelector({
       </div>
 
       {/* Header / Nav */}
-      <header className="reveal-nav">
+      <header className="reveal-nav gea-navidad-header">
         <div className="home-container nav-inner">
           <div className="brand-section">
             <div 
@@ -295,16 +297,18 @@ export default function HomeSelector({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <ControlNavidad navidad={navidad} />
             {/* Botón Resumen Diario Ejecutivo GEITO */}
             {onOpenOreoResumen && (
               <button
                 type="button"
                 onClick={onOpenOreoResumen}
+                aria-label="Resumen Ejecutivo"
                 title="Abrir Resumen Ejecutivo Diario con KPIs y Cobertura"
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 hover:border-blue-300 transition-all cursor-pointer text-xs font-bold shadow-xs select-none"
+                className="gea-navidad-resumen flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 hover:border-blue-300 transition-all cursor-pointer text-xs font-bold shadow-xs select-none"
               >
-                <span>🦁</span>
-                <span>Resumen Ejecutivo</span>
+                <span aria-hidden="true">🦁</span>
+                <span className="gea-navidad-resumen-texto">Resumen Ejecutivo</span>
               </button>
             )}
 
@@ -328,6 +332,7 @@ export default function HomeSelector({
       {/* Main Content Hero */}
       <main className="py-10 pb-24">
         <div className="home-container">
+          {navidad?.activa && <BienvenidaNavidad key={`${userProfile?.id}-${navidad.fecha}`} fecha={navidad.fecha} usuarioId={userProfile?.id} />}
           {/* Main Content Hero */}
           <div className="hero-content">
             <h1 className="reveal-1">
