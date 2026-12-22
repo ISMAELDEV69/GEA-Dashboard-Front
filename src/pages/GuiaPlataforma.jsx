@@ -12,9 +12,9 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
   const pasos = tema.pasos[seleccion.ruta] || tema.pasos.comunes
   const accesos = tema.accesos.filter(acceso => navItems.some(item => item.id === acceso.id))
   const Icono = iconos[seleccion.tema]
-  const media = `${import.meta.env.BASE_URL}guia/${seleccion.tema}`
-
-  const versionVideo = tema.reglas ? 'cortes-y-agregados' : 'capturas-portal'
+  const video = tema.videos?.[seleccion.ruta] || seleccion.tema
+  const media = `${import.meta.env.BASE_URL}guia/${video}`
+  const versionVideo = 'voz-y-musica'
 
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -102,7 +102,7 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
                   <track kind="captions" label="Español" srcLang="es" src={`${media}.vtt?v=${versionVideo}`} default />
                   Tu navegador no puede reproducir el video.
                 </video>
-                <figcaption className="mt-2 text-xs text-[var(--text-muted)]">Capturas del portal con datos ficticios · narración y subtítulos en español.</figcaption>
+                <figcaption className="mt-2 text-xs text-[var(--text-muted)]">Capturas del portal con datos ficticios · voz grabada y subtítulos en español.</figcaption>
               </figure>
               <h3 className="mt-6 text-base font-bold">Pasos</h3>
               <ol className="mt-3 list-decimal space-y-3 pl-6 text-sm leading-relaxed marker:font-bold marker:text-cyan-600 dark:marker:text-cyan-300">

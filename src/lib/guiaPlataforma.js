@@ -25,6 +25,7 @@ const reglasBajaDia1 = [
 export const guiaTemas = {
   nominas: {
     titulo: 'Nóminas',
+    videos: { capacitacion: 'nominas-formacion' },
     descripcion: 'Adjudica postulantes al grupo correcto y comprueba que queden visibles en Nóminas.',
     accesos: [
       { id: 'nomina', label: 'Abrir Bolsa de Postulantes' },
