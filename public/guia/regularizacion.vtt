@@ -1,33 +1,32 @@
 WEBVTT
 
-00:00:00.150 --> 00:00:06.069
-En Marcación de Asistencia, busca al asesor
-y abre Regularizar. Antes de cambiar una
+00:00:00.150 --> 00:00:05.733
+En Marcación de Asistencia, abre Regularizar
+en la fila del asesor. Revisa su tipo de
 
-00:00:06.069 --> 00:00:10.226
-marca, revisa la fecha de Día uno, el
-historial y el corte.
+00:00:05.733 --> 00:00:08.886
+ingreso y las fechas antes de cambiar una
+marca.
 
-00:00:11.376 --> 00:00:16.637
-Si el asesor apto faltó el Día uno y se
-presenta el Día dos, registra asistencia en
+00:00:10.036 --> 00:00:15.434
+Si el asesor apto faltó el Día uno y asiste
+el Día dos, registra A el Día dos y conserva
 
-00:00:16.637 --> 00:00:21.582
-Día dos. Conserva la falta del Día uno para
-reflejar lo que realmente ocurrió.
+00:00:15.434 --> 00:00:16.723
+la falta del Día uno.
 
-00:00:22.732 --> 00:00:27.969
-Si vuelve a faltar y se confirma que no
-continuará, marca Baja. Elige Baja Día uno
+00:00:17.873 --> 00:00:23.211
+Para un asesor Agregado, el plazo para
+reportar Baja Día uno es de tres días. El
 
-00:00:27.969 --> 00:00:32.312
-cuando el portal habilite ese motivo y el
-historial cumpla la regla.
+00:00:23.211 --> 00:00:27.014
+tercer día está incluido si la baja cumple
+los criterios.
 
-00:00:33.462 --> 00:00:39.456
-Pulsa Guardar Regularización y comprueba el
-historial. Si el motivo no aparece, revisa
+00:00:28.164 --> 00:00:33.952
+Desde el cuarto día, la baja corresponde a
+Formación. Verifica la fecha y el motivo
 
-00:00:39.456 --> 00:00:44.962
-las marcas previas y el tipo de ingreso.
-Recuperado Capa sigue su propio flujo.
+00:00:33.952 --> 00:00:39.879
+antes de guardar. Si el portal muestra una
+opción distinta, consulta a tu supervisor.

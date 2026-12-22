@@ -16,6 +16,12 @@ export function resolverGuiaInicial(rol, tema) {
   return { ruta, tema: temas.includes(tema) ? tema : temas[0] }
 }
 
+const reglasBajaDia1 = [
+  { titulo: 'Cortes 1 y 2', detalle: 'Una baja confirmada que califica como Baja Día 1 se atribuye a Reclutamiento.' },
+  { titulo: 'Corte 3', detalle: 'Una baja confirmada en este corte se atribuye a Formación, incluso si el asesor faltó en el Corte 2.' },
+  { titulo: 'Asesores Agregados', detalle: 'Tienen un plazo de tres días para reportar Baja Día 1 si corresponde. Vencido el plazo, la baja se atribuye a Formación.' },
+]
+
 export const guiaTemas = {
   nominas: {
     titulo: 'Nóminas',
@@ -48,6 +54,7 @@ export const guiaTemas = {
   marcacion: {
     titulo: 'Marcación de Día 1',
     descripcion: 'El equipo de Formación registra la asistencia de cada asesor en la fecha y el corte que corresponde.',
+    reglas: reglasBajaDia1,
     accesos: [
       { id: 'asistencia', label: 'Abrir Marcación' },
       { id: 'reportedia1', label: 'Abrir Reporte Día 1' },
@@ -64,7 +71,7 @@ export const guiaTemas = {
     },
     casos: [
       { pregunta: 'El asesor avisó que faltará el Día 1 y se incorporará el Día 2', respuesta: 'Registra la falta del Día 1 que corresponda y comprueba el Día 2 si se presentó. Si asiste, marca A el Día 2. Si vuelve a faltar, verifica la regla de Baja Día 1 antes de confirmar el motivo.' },
-      { pregunta: 'Asistió en el primer corte y faltó en el segundo', respuesta: 'Conserva el registro de cada corte. Si se confirma la baja en el tercer corte después de la falta del segundo, revisa si el portal habilita Baja Día 1 para ese caso.' },
+      { pregunta: 'Asistió en el primer corte y faltó en el segundo', respuesta: 'Conserva la falta del Corte 2. Si la baja se confirma en el Corte 3, corresponde a Formación.' },
       { pregunta: 'RyS marcó Falta y Formación marcó Baja Día 1', respuesta: 'En el Reporte Día 1, estas marcas son compatibles para el mismo asesor confirmado como Baja Día 1. Si aparece otra diferencia, revisa el detalle de la persona en la conciliación del grupo.' },
       { pregunta: 'Falta una fecha anterior en la marcación del grupo', respuesta: 'Si el portal avisa de días pendientes, revisa qué ocurrió realmente en esas fechas y complétalos antes de cerrar la marcación.' },
     ],
@@ -72,13 +79,14 @@ export const guiaTemas = {
   regularizacion: {
     titulo: 'Regularización de Día 1',
     descripcion: 'Corrige una marca guardada y registra qué ocurrió con el asesor el Día 2.',
+    reglas: reglasBajaDia1,
     accesos: [{ id: 'asistencia', label: 'Abrir Marcación' }, { id: 'reportedia1', label: 'Abrir Reporte Día 1' }],
     pasos: {
       comunes: [
         'En Marcación de Asistencia, elige la campaña y el grupo. Busca al asesor y abre Regularizar en su fila.',
         'Revisa la fecha oficial de Día 1, las marcas previas y sus cortes. Haz el cambio en la fecha en que ocurrió el hecho.',
         'Si un APTO faltó el Día 1 y se presenta el Día 2, registra A en Día 2 y conserva la falta de Día 1.',
-        'Si volvió a faltar y se confirmó el cese, elige B y el motivo Baja Día 1 cuando el portal lo habilite. Pulsa Guardar Regularización y vuelve a revisar el historial.',
+        'Si se confirmó el cese, marca B en la fecha real y revisa el corte y el tipo de ingreso para elegir el motivo. Pulsa Guardar Regularización y vuelve a revisar el historial.',
       ],
     },
     resultado: { comun: 'El historial refleja las fechas reales. Una reincorporación conserva la falta anterior y una Baja Día 1 confirmada queda registrada con su motivo.' },
@@ -86,7 +94,8 @@ export const guiaTemas = {
       { pregunta: 'APTO con falta en Día 1 y asistencia en Día 2', respuesta: 'Registra A en Día 2. Si ya tenía una baja registrada, revisa el historial y regularízala para que el asesor quede incorporado. El Día 1 conserva la falta.' },
       { pregunta: 'APTO con falta en Día 1 y nueva falta en Día 2', respuesta: 'Si se confirma que no continuará y el portal habilita el motivo, registra B con Baja Día 1. Una segunda falta, por sí sola, no confirma un cese.' },
       { pregunta: 'Día 1 estaba sin marcar y no aparece el motivo en Día 2', respuesta: 'Para un APTO en seguimiento, el portal necesita una falta registrada en Día 1 y que no exista asistencia que descarte el motivo. Revisa el historial y regulariza la fecha original solo si confirmas lo ocurrido.' },
-      { pregunta: 'Es Agregado, Observado o Recuperado CAP', respuesta: 'Revisa su tipo de ingreso antes de aplicar un motivo. Agregado u Observado pueden tener habilitado Baja Día 1 hasta el Día 2 si cumplen la regla. Recuperado CAP sigue su propio flujo y no se marca como Baja Día 1.' },
+      { pregunta: 'Un Agregado causa baja al tercer día o después', respuesta: 'El tercer día todavía está dentro del plazo para reportar Baja Día 1 si corresponde. Desde el cuarto día, la baja se atribuye a Formación. Verifica que la ficha figure como Agregado antes de aplicar esta regla.' },
+      { pregunta: 'El asesor figura como Observado o Recuperado CAP', respuesta: 'Revisa el tipo registrado en la ficha. El plazo de tres días corresponde a Agregados. Recuperado CAP sigue su propio flujo.' },
       { pregunta: 'El asesor sí asistió y la baja ocurrió después', respuesta: 'Conserva las asistencias previas y registra la baja en su fecha efectiva con el motivo que corresponda. Si una Baja Día 1 no está habilitada, verifica el corte y las marcas antes de guardar.' },
     ],
   },

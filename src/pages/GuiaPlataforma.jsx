@@ -14,7 +14,7 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
   const Icono = iconos[seleccion.tema]
   const media = `${import.meta.env.BASE_URL}guia/${seleccion.tema}`
 
-  const versionVideo = seleccion.tema === 'marcacion' ? 'formacion' : 'capturas-portal'
+  const versionVideo = tema.reglas ? 'cortes-y-agregados' : 'capturas-portal'
 
   return (
     <div className="h-full overflow-y-auto bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -79,6 +79,22 @@ export default function GuiaPlataforma({ rol, temaInicial, navItems, onNavigate 
                   </div>
                 )}
               </div>
+              {tema.reglas && (
+                <section className="mt-5 rounded-xl border border-[var(--border-subtle)] p-4">
+                  <h3 className="text-base font-bold">¿A qué equipo corresponde la baja?</h3>
+                  <dl className="mt-3 space-y-3 text-sm">
+                    {tema.reglas.map(({ titulo, detalle }) => (
+                      <div key={titulo} className="grid gap-1 sm:grid-cols-[10rem_minmax(0,1fr)]">
+                        <dt className="font-semibold">{titulo}</dt>
+                        <dd className="text-[var(--text-secondary)]">{detalle}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="mt-4 text-sm text-[var(--text-secondary)]">
+                    Si la opción de la pantalla difiere de estos criterios, consulta a tu supervisor antes de guardar el motivo.
+                  </p>
+                </section>
+              )}
               <figure className="mt-5">
                 <video key={media} controls playsInline preload="none" poster={`${media}.jpg?v=${versionVideo}`} aria-label={`Demostración de ${tema.titulo}`}
                   className="aspect-video w-full rounded-xl bg-slate-950 object-contain">
