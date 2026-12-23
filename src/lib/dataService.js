@@ -20,7 +20,7 @@ import {
 } from './nominaConsolidadoSchema.js'
 import { asistenciaRecordsFromNominaRow, extractGruposFromRows } from './sheetImportUtils.js'
 import { atribuirBaja } from './flujoOperativo.js'
-import { analyzeDia1CorteRecords, isBajaDia1Motivo, isMotivoExcluidoDesercionFormacion } from './bajaDia1Rules.js'
+import { esFaltaDia1, analyzeDia1CorteRecords, isBajaDia1Motivo, isMotivoExcluidoDesercionFormacion } from './bajaDia1Rules.js'
 import { parseCapacidadRysCsv } from './capacidadRysSchema.js'
 import { attachResultadosNomina, esAreaEquipoRyS } from './metasNomina.js'
 import { esMinfull, MINFULL_FTE } from './condicionesLaborales.js'
@@ -8339,6 +8339,7 @@ export async function calculateMetricasReporteCalibracionFast(gruposInfo, postul
             postulante_documento: row.documento || row.postulante_documento,
             sigla_asistencia: row.sigla || row.sigla_asistencia,
             motivo_baja: row.motivo_baja,
+            corte: row.corte ?? row.corteIndex,
             estado: row.estado,
             tipo_reclutado: row.tipo_reclutado,
             apellido_paterno: row.apellido_paterno,
@@ -8416,6 +8417,21 @@ export async function calculateMetricasReporteCalibracionFast(gruposInfo, postul
           const s = String(r.sigla_asistencia || r.sigla || '').toUpperCase().trim();
           return s === 'A' || s === 'I-OP';
         });
+
+        const faltaDia1Rys = esFaltaDia1(recCandidate.dia_1 || recAsisItem?.sigla_asistencia);
+        const esBajaConfirmada = (r) => String(r.sigla_asistencia || '').trim().toUpperCase() === 'B'
+          && (isBajaDia1Motivo(r.motivo_baja) || isBajaDia1Motivo(r.estado));
+        // El cierre puede reflejar una baja ya confirmada desde la inducción.
+        if (faltaDia1Rys && fecha_dia1_ref && !hasLaterAttendance
+          && !d1Records.some(r => isFormadorAsistio(r.sigla_asistencia))) {
+          const bajaConfirmadaAntesDelCierre = studentRecords.some(r =>
+            r.fecha_asistencia && r.fecha_asistencia <= fecha_dia1_ref
+            && [1, 2].includes(Number(r.corte)) && esBajaConfirmada(r)
+          );
+          const bajaConfirmadaConFaltaEnCorte2 = d1Records.some(r => Number(r.corte) === 3 && esBajaConfirmada(r))
+            && d1Records.some(r => Number(r.corte) === 2 && esFaltaDia1(r.sigla_asistencia));
+          if (bajaConfirmadaAntesDelCierre || bajaConfirmadaConFaltaEnCorte2) continue;
+        }
 
         const isBajaDia1Rec = recCandidate && String(recCandidate.motivo_baja || '').toUpperCase().includes('BAJA DIA 1');
 

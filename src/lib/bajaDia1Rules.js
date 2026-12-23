@@ -27,6 +27,10 @@ function profileBlob(row = {}) {
   ].map(cleanUpper).join(' ')
 }
 
+export function esFaltaDia1(marca) {
+  return ['F', 'FI', 'FJ', 'FALTA', 'FALTO', 'NO', 'NO ASISTIO'].includes(cleanUpper(marca))
+}
+
 export function isBajaDia1Motivo(motivo) {
   const m = cleanUpper(motivo)
   if (!m) return false
