@@ -373,15 +373,13 @@ const ReporteDia1 = ({ grupos = [], postulantes = [], asistencias = [] }) => {
     setSelectedGroupDetail(row.grupo_codigo)
     setSelectedRowData(row)
     
-    // Grupos sin discrepancias y no DESCALIBRADO → no hay nada que mostrar
-    if (row.estado !== 'DESCALIBRADO' && (!row.discrepancias || row.discrepancias.length === 0)) {
-      setDiscrepancias([])
+    // El detalle del reporte usa los mismos registros que los conteos de la fila.
+    if (row.discrepancias?.length || row.estado !== 'DESCALIBRADO') {
+      setDiscrepancias(row.discrepancias || [])
       setLoadingDetails(false)
       return
     }
 
-    // Siempre consultar getDetalleCalibracion directamente desde Supabase para garantizar
-    // datos correctos (evita usar caché en RAM que puede estar incompleta para grupos históricos)
     setLoadingDetails(true)
     try {
       const detalles = await getDetalleCalibracion(row.grupo_codigo, row.campana, row.periodo, row.semana_label)

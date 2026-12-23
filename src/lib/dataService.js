@@ -7880,7 +7880,7 @@ export async function calculateMetricasReporteCalibracionFast(gruposInfo, postul
   if (DB_MODE === 'supabase' && codigos.length > 0) {
     const promises = [
       supabase.from('grupos_dia1')
-        .select('estado_calibracion, fecha_dia1, grupo_codigo, campana'),
+        .select('fecha_dia1, grupo_codigo, campana'),
       supabase.from('asistencias_dia1_reclutador')
         .select('postulante_documento, grupo_codigo, sigla_asistencia, motivo_baja')
         .in('grupo_codigo', codigos)
@@ -8284,7 +8284,7 @@ export async function calculateMetricasReporteCalibracionFast(gruposInfo, postul
     totalDia0 = effectiveCandidates.filter(n => isAsistioStr(n.dia_0)).length;
 
     const config = configMap.get(groupKey) || configMap.get(cleanGroupKey) || configMap.get(exactCode) || configMap.get(cleanCode);
-    let estado_calibracion = config?.estado_calibracion || 'PENDIENTE';
+    let estado_calibracion = 'PENDIENTE';
 
     // 1. Prioridad: Fecha oficial de grupos_dia1 (configurada y auditada en BD)
     let fecha_dia1_ref = config?.fecha_dia1 || null;
@@ -8536,25 +8536,12 @@ export async function calculateMetricasReporteCalibracionFast(gruposInfo, postul
         }
       }
 
-      // Conciliación Día 1:
-      // Si el grupo ya fue oficialmente CALIBRADO en la base de datos (grupos_dia1),
-      // respetar su estado oficial y no descalibrarlo por recorte de fechas en RAM.
-      if (config?.estado_calibracion === 'CALIBRADO') {
-        estado_calibracion = 'CALIBRADO';
-        // Si las asistencias en RAM están incompletas por el filtro de fechas (asist_sala_form < asist_sala_rec),
-        // reflejar la dotación real acordada y auditada
-        if (asist_sala_form < asist_sala_rec) {
-          asist_sala_form = asist_sala_rec;
-        }
-        discrepanciasList.length = 0; // Un grupo calibrado no genera discrepancias
-      } else {
-        const coincideSala = asist_sala_rec === asist_sala_form;
-        if (!fecha_dia1_ref || (asist_sala_rec === 0 && asist_sala_form === 0)) {
-          estado_calibracion = config?.estado_calibracion || 'PENDIENTE';
-        } else if (coincideSala && (asist_sala_rec > 0 || countDescuentos > 0)) {
-          estado_calibracion = 'CALIBRADO';
-        } else {
+      // Compara las marcas actuales por persona. El estado guardado puede corresponder a un cierre anterior.
+      if (fecha_dia1_ref) {
+        if (asist_sala_rec !== asist_sala_form || discrepanciasList.length > 0) {
           estado_calibracion = 'DESCALIBRADO';
+        } else if (asist_sala_rec > 0 || countDescuentos > 0) {
+          estado_calibracion = 'CALIBRADO';
         }
       }
     } else {
